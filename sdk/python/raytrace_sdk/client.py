@@ -432,7 +432,8 @@ class _SandboxesResource:
     def create(self, *, name: str | None = None, size: str = 'small', archive: bytes | None = None,
                files: Mapping[str, str | bytes] | None = None, directory: str | os.PathLike[str] | None = None,
                repo: str | None = None, ref: str | None = None, connect: bool = False,
-               env_profile: str | None = None, idempotency_key: str | None = None) -> Sandbox:
+               master: str | None = None, env_profile: str | None = None,
+               idempotency_key: str | None = None) -> Sandbox:
         """With connect=True and `repo` a GitHub repository: after the upload,
         attach it and make /workspace a clone of it on the branch the agent may
         push to (see Sandbox.connect_repo). With `directory` or `files`, those
@@ -450,14 +451,24 @@ class _SandboxesResource:
                 payload = archive_from_directory(directory)
             elif repo is not None:
                 payload = archive_from_repo(repo, ref=ref)
-            else:
-                raise ValueError('Provide one of archive, files, directory, or repo')
-        derived = name or (repo_name(repo) if repo else 'sandbox')
+            elif not master:
+                raise ValueError('Provide one of archive, files, directory, repo, or master')
+        derived = name or (repo_name(repo) if repo else (f'{master}-sandbox' if master else 'sandbox'))
         clean_name = re.sub(r'[^A-Za-z0-9._ -]', '-', derived)[:100] or 'sandbox'
-        if env_profile:
-            ctype, body = _build_multipart_sandbox_body(
-                {'name': clean_name, 'size': size, 'env_profile': env_profile}, payload
-            )
+        if payload is None:
+            headers: dict[str, str] = {}
+            body: Any = {'name': clean_name, 'size': size}
+            if master:
+                body['master'] = master
+            if env_profile:
+                body['env_profile'] = env_profile
+        elif env_profile or master:
+            meta: dict[str, Any] = {'name': clean_name, 'size': size}
+            if master:
+                meta['master'] = master
+            if env_profile:
+                meta['env_profile'] = env_profile
+            ctype, body = _build_multipart_sandbox_body(meta, payload)
             headers = {'Content-Type': ctype}
         else:
             headers = {
@@ -558,6 +569,51 @@ class _EnvProfilesResource:
         return data
 
 
+class _MastersResource:
+    def __init__(self, transport: _Transport):
+        self._t = transport
+
+    def list(self) -> list[dict[str, Any]]:
+        _, data = self._t.request('GET', '/v1/masters')
+        return (data or {}).get('masters', [])
+
+    def get(self, master_id: str) -> dict[str, Any]:
+        _, data = self._t.request('GET', f'/v1/masters/{urllib.parse.quote(master_id)}')
+        return data
+
+    def create(self, name: str, *, description: str = '', size: str = 'small',
+               default_env_profile: str | None = None, setup_script: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {'name': name, 'description': description, 'size': size}
+        if default_env_profile is not None:
+            body['default_env_profile'] = default_env_profile
+        if setup_script is not None:
+            body['setup_script'] = setup_script
+        _, data = self._t.request('POST', '/v1/masters', body=body)
+        return data
+
+    def publish(self, master_id: str, *, wait: bool = True, poll_interval: float = 1.0) -> dict[str, Any]:
+        _, started = self._t.request('POST', f'/v1/masters/{urllib.parse.quote(master_id)}/publish', body={})
+        if not wait:
+            return started
+        current = started
+        while current.get('status') in ('queued', 'publishing'):
+            time.sleep(poll_interval)
+            _, current = self._t.request(
+                'GET', f'/v1/masters/{urllib.parse.quote(master_id)}/versions/{int(started["version"])}'
+            )
+        if current.get('status') == 'failed':
+            raise RayTraceError(current.get('error') or 'Master publish failed', status=500, body=current)
+        return current
+
+    def get_version(self, master_id: str, version: int) -> dict[str, Any]:
+        _, data = self._t.request('GET', f'/v1/masters/{urllib.parse.quote(master_id)}/versions/{int(version)}')
+        return data
+
+    def delete(self, master_id: str) -> dict[str, Any]:
+        _, data = self._t.request('DELETE', f'/v1/masters/{urllib.parse.quote(master_id)}')
+        return data
+
+
 class RayTrace:
     def __init__(self, api_key: str | None = None, base_url: str | None = None,
                  transport: Callable[..., tuple[int, Any]] | None = None):
@@ -570,3 +626,4 @@ class RayTrace:
         self.usage = _UsageResource(self._t)
         self.api_keys = _ApiKeysResource(self._t)
         self.env_profiles = _EnvProfilesResource(self._t)
+        self.masters = _MastersResource(self._t)

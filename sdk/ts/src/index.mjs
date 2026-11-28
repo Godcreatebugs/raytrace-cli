@@ -189,7 +189,7 @@ class SandboxesResource {
     return found;
   }
 
-  async create({ name = undefined, size = 'small', archive = undefined, files = undefined, dir = undefined, repo = undefined, ref = undefined, connect = false, envProfile = undefined, idempotencyKey = undefined } = {}) {
+  async create({ name = undefined, size = 'small', archive = undefined, files = undefined, dir = undefined, repo = undefined, ref = undefined, connect = false, master = undefined, envProfile = undefined, idempotencyKey = undefined } = {}) {
     if (connect) {
       // Checked before anything is uploaded: connectScript throws on a ref it would not run.
       if (!githubRepo(repo)) throw new Error('connect needs repo: a GitHub repository, as owner/name');
@@ -203,16 +203,18 @@ class SandboxesResource {
         payload = archiveFromDirectory(dir);
       } else if (repo) {
         payload = await archiveFromRepo(repo, { ref });
-      } else {
-        throw new Error('Provide one of { archive, files, dir, repo } to create a sandbox');
+      } else if (!master) {
+        throw new Error('Provide one of { archive, files, dir, repo, master } to create a sandbox');
       }
     }
-    const derivedName = name || (repo ? repoName(repo) : 'sandbox');
+    const derivedName = name || (repo ? repoName(repo) : master ? `${master}-sandbox` : 'sandbox');
     const cleanName = String(derivedName).replace(/[^A-Za-z0-9._ -]/g, '-').slice(0, 100) || 'sandbox';
-    let headers;
+    let headers = {};
     let body;
-    if (envProfile) {
-      const mp = buildMultipartSandboxBody({ name: cleanName, size, env_profile: envProfile }, payload);
+    if (!payload) {
+      body = { name: cleanName, size, ...(master ? { master } : {}), ...(envProfile ? { env_profile: envProfile } : {}) };
+    } else if (envProfile || master) {
+      const mp = buildMultipartSandboxBody({ name: cleanName, size, ...(master ? { master } : {}), ...(envProfile ? { env_profile: envProfile } : {}) }, payload);
       headers = { 'Content-Type': mp.contentType };
       body = mp.body;
     } else {
@@ -312,6 +314,55 @@ class EnvProfilesResource {
   }
 }
 
+class MastersResource {
+  constructor(client) {
+    this._client = client;
+  }
+
+  async list() {
+    const { data } = await this._client.request('GET', '/v1/masters');
+    return data?.masters || [];
+  }
+
+  async get(id) {
+    const { data } = await this._client.request('GET', `/v1/masters/${encodeURIComponent(id)}`);
+    return data;
+  }
+
+  async create({ name, description = '', size = 'small', defaultEnvProfile = undefined, setupScript = undefined }) {
+    const body = { name, description, size };
+    if (defaultEnvProfile !== undefined) body.default_env_profile = defaultEnvProfile;
+    if (setupScript !== undefined) body.setup_script = setupScript;
+    const { data } = await this._client.request('POST', '/v1/masters', { body });
+    return data;
+  }
+
+  async publish(id, { wait = true, pollIntervalMs = 1000 } = {}) {
+    const { data: started } = await this._client.request('POST', `/v1/masters/${encodeURIComponent(id)}/publish`, { body: {} });
+    if (!wait) return started;
+    let current = started;
+    while (current.status === 'queued' || current.status === 'publishing') {
+      await sleep(pollIntervalMs);
+      const { data: latest } = await this._client.request('GET', `/v1/masters/${encodeURIComponent(id)}/versions/${encodeURIComponent(started.version)}`);
+      current = latest;
+    }
+    if (current.status === 'failed') {
+      throw new RayTraceError(current.error || 'Master publish failed', { status: 500, body: current });
+    }
+    return current;
+  }
+
+  async getVersion(id, version) {
+    const { data } = await this._client.request('GET', `/v1/masters/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`);
+    return data;
+  }
+
+  async delete(id) {
+    const { data } = await this._client.request('DELETE', `/v1/masters/${encodeURIComponent(id)}`);
+    return data;
+  }
+}
+
 export class RayTrace {
   constructor(options = {}) {
     this.client = new RayTraceClient(options);
@@ -319,6 +370,7 @@ export class RayTrace {
     this.usage = new UsageResource(this.client);
     this.apiKeys = new ApiKeysResource(this.client);
     this.envProfiles = new EnvProfilesResource(this.client);
+    this.masters = new MastersResource(this.client);
   }
 }
 

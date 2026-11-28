@@ -36,20 +36,21 @@ Unless noted, a function raises `ValueError` on bad input and
   2. `/etc/raytace/image`;
   3. `raytace-gvisor-agent`.
 - `bridge()`: the bridge URL sandboxes are given, as `RAYTRACE_BROKER`.
-- `container_args(name, labels, limits=None, image_name=None)`: the one container
+- `container_args(name, labels, limits=None, image_name=None, env_volume=False)`: the one container
   configuration used for projects and forks. It sets:
   - the `raytace-gvisor` runtime and the `raytace-egress` network;
   - no capabilities, `no-new-privileges`, and user 1000;
-  - the two volumes and the host resolver;
+  - the workspace and home volumes (plus `<name>-env` at `/opt/env` when `env_volume=True`) and the host resolver;
   - the session environment.
-- `create_container(name, labels, limits=None, image_name=None)`: makes the
-  volumes and the container, without starting it. Returns the container id.
+- `seed_volume(volume_name, source_dir)`: populates a Docker volume from a host directory using `cp -a --reflink=auto`.
+- `create_container(name, labels, limits=None, image_name=None, env_volume=False, seed_env_dir=None)`: makes the
+  volumes (seeding `<name>-env` when `seed_env_dir` is given) and the container, without starting it. Returns the container id.
 
 ### Lifecycle
 - `preflight()`: the collector and resolver must be running, otherwise
   `SystemExit`. It then runs `network.py`.
-- `create(sid, archive, limits=None, expect_release=None)`: creates a project
-  sandbox from a staged `/tmp/<sid>.tar.gz` and returns its container id.
+- `create(sid, archive=None, limits=None, expect_release=None, env_volume=False, seed_env_dir=None)`: creates a project
+  sandbox, optionally importing a staged `/tmp/<sid>.tar.gz` and/or seeding `/opt/env`, and returns its container id.
   - With `expect_release`, it holds `core.release.lock(shared=True)` from the
     check until the container exists.
   - It raises `SystemExit` if the active release is a different one, before

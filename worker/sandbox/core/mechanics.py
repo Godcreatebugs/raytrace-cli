@@ -296,17 +296,22 @@ def start_container(name):
     below; starting one that already runs is a no-op."""
     run('docker', 'start', name, stdout=subprocess.DEVNULL)
 
-def container_args(name, labels, limits=None, image_name=None):
+def container_args(name, labels, limits=None, image_name=None, env_volume=False):
     """`docker create` arguments for one sandbox: gVisor, the sandbox network,
-    no capabilities, the agent user, the given limits, its two volumes and the
+    no capabilities, the agent user, the given limits, its volumes and the
     host's resolver. Projects and forks are made the same way."""
     limits = limits or DEFAULT_LIMITS
+    mounts = [
+        '--mount=type=volume,src='+name+'-workspace,dst=/workspace',
+        '--mount=type=volume,src='+name+'-home,dst=/home/node',
+    ]
+    if env_volume:
+        mounts.append('--mount=type=volume,src='+name+'-env,dst=/opt/env')
     return ['docker', 'create', '--name', name, *labels, '--runtime=raytace-gvisor',
         '--label', 'io.raytace.storage=volumes-v1',
         '--network=raytace-egress', '--cap-drop=ALL', '--security-opt=no-new-privileges',
         '--user=1000:1000', *limits.args(),
-        '--mount=type=volume,src='+name+'-workspace,dst=/workspace',
-        '--mount=type=volume,src='+name+'-home,dst=/home/node',
+        *mounts,
         '--mount=type=bind,src=/etc/raytace/resolv.conf,dst=/etc/resolv.conf,readonly',
         # Session marker on PID 1: env is inherited across fork/exec, so
         # every process in this sandbox carries it without the collector
@@ -318,11 +323,33 @@ def container_args(name, labels, limits=None, image_name=None):
         '--workdir=/workspace', '--entrypoint=/bin/sleep',
         image_name or image(), 'infinity']
 
-def create_container(name, labels, limits=None, image_name=None):
-    """The sandbox's two volumes and its container (not started); its container id."""
-    for suffix in ('workspace', 'home'):
+
+def seed_volume(volume_name, source_dir):
+    """Populates a freshly created Docker volume from a host directory using
+    reflink Copy-on-Write when the filesystem supports it (`cp -a --reflink=auto`)."""
+    src = Path(source_dir)
+    if not src.is_dir():
+        raise ValueError(f'Seed directory does not exist: {source_dir}')
+    mountpoint = subprocess.check_output(
+        ['docker', 'volume', 'inspect', '-f', '{{.Mountpoint}}', volume_name],
+        text=True, timeout=20,
+    ).strip()
+    if not mountpoint or not Path(mountpoint).is_dir():
+        raise ValueError(f'Volume mountpoint missing for {volume_name}')
+    run('cp', '-a', '--reflink=auto', f'{src}/.', mountpoint)
+
+
+def create_container(name, labels, limits=None, image_name=None, env_volume=False, seed_env_dir=None):
+    """The sandbox's volumes (workspace, home, and optionally env) and its container
+    (not started); returns its container id."""
+    if seed_env_dir is not None:
+        env_volume = True
+    suffixes = ('workspace', 'home', 'env') if env_volume else ('workspace', 'home')
+    for suffix in suffixes:
         run('docker', 'volume', 'create', *labels, name+'-'+suffix, stdout=subprocess.DEVNULL)
-    return subprocess.check_output(container_args(name, labels, limits, image_name), text=True).strip()
+    if seed_env_dir is not None:
+        seed_volume(name+'-env', seed_env_dir)
+    return subprocess.check_output(container_args(name, labels, limits, image_name, env_volume=env_volume), text=True).strip()
 
 def fork_container(fork, parent, limits=None, image_name=None):
     """A sandbox like the project's own, for one Playground fork: same image,
@@ -529,8 +556,10 @@ def read_snapshot(project, running):
     except subprocess.CalledProcessError:
         raise SystemExit("RayTrace: this sandbox's snapshot history could not be read.") from None
 
-def create(sid, archive, limits=None, expect_release=None):
-    """A new project sandbox from a staged import archive; its container id.
+def create(sid, archive=None, limits=None, expect_release=None, env_volume=False, seed_env_dir=None):
+    """A new project sandbox, optionally importing a staged import archive into
+    /workspace. When `env_volume=True` (or `seed_env_dir` is given), mounts a
+    third `<sid>-env` volume at `/opt/env` and seeds it via reflink when given.
 
     With `expect_release`, the sandbox is made only from that active release
     (core/release.py): the release lock is held, shared, from the check until
@@ -538,23 +567,26 @@ def create(sid, archive, limits=None, expect_release=None):
     and the container is made from that release's image."""
     if not re.fullmatch(PROJECT_ID, sid):
         raise ValueError('Invalid sandbox ID')
-    if not archive or not re.fullmatch(r'/tmp/rtp-[a-f0-9]{32}\.tar\.gz', archive):
-        raise ValueError('Expected staged import archive')
-    validate_archive(archive)
+    if archive is not None:
+        if not archive or not re.fullmatch(r'/tmp/rtp-[a-f0-9]{32}\.tar\.gz', archive):
+            raise ValueError('Expected staged import archive')
+        validate_archive(archive)
     preflight()
     if expect_release is None:
-        return finish_create(sid, archive, create_container(sid, ['--label', LABEL+'='+sid], limits))
+        cid = create_container(sid, ['--label', LABEL+'='+sid], limits, env_volume=env_volume, seed_env_dir=seed_env_dir)
+        return finish_create(sid, archive, cid)
     with release.lock(shared=True):
         active = release.active()
         if not active or active.get('id') != expect_release:
             raise SystemExit(f'RayTrace: this host runs release {(active or {}).get("id") or "none"}, '
                              f'not {expect_release}; no sandbox was created.')
         cid = create_container(sid, ['--label', LABEL+'='+sid, '--label', release.LABEL+'='+expect_release],
-                               limits, active['image'])
+                               limits, active['image'], env_volume=env_volume, seed_env_dir=seed_env_dir)
     return finish_create(sid, archive, cid)
 
 def finish_create(sid, archive, cid):
-    import_archive(cid, archive)
+    if archive is not None:
+        import_archive(cid, archive)
     remember(sid)
     return cid
 
@@ -760,7 +792,7 @@ def delete(sid, forget_evidence=False):
         (GUARDRAILS / (sid+'.json')).unlink(missing_ok=True)
     for cleanup in DELETE_CLEANUP:
         cleanup(sid)
-    for suffix in ('workspace', 'home'):
+    for suffix in ('workspace', 'home', 'env'):
         volume = sid+'-'+suffix
         result = subprocess.run(['docker', 'volume', 'inspect', volume], capture_output=True, text=True)
         if result.returncode == 0:

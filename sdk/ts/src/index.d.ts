@@ -29,6 +29,40 @@ export interface SandboxSummary {
   restore_error?: string;
   env_profile_id?: string | null;
   env_profile_name?: string | null;
+  master_id?: string | null;
+  master_version?: number | null;
+  master_name?: string | null;
+}
+
+export interface MasterSnapshotSummary {
+  master_id: string;
+  version: number;
+  status: 'queued' | 'publishing' | 'ready' | 'failed' | 'pruned';
+  base_release: string;
+  runtime_abi?: string | null;
+  size_bytes?: number | null;
+  dependencies?: {
+    npm?: Array<{ name: string; version: string }>;
+    pypi?: Array<{ name: string; version: string }>;
+    binaries?: string[];
+    dirs?: Record<string, number>;
+  } | null;
+  error?: string | null;
+  created: number;
+  ready_at?: number | null;
+}
+
+export interface MasterSandboxSummary {
+  id: string;
+  org_id?: string;
+  name: string;
+  description: string;
+  setup_sandbox_id?: string | null;
+  active_version?: number | null;
+  default_env_profile_id?: string | null;
+  latest_snapshot?: MasterSnapshotSummary | null;
+  created: number;
+  updated: number;
 }
 
 export interface EnvProfileSummary {
@@ -78,6 +112,8 @@ export interface CreateSandboxOptions {
    * what is uploaded and `repo` is only what it is connected to.
    */
   connect?: boolean;
+  /** Initialize `/opt/env` dependencies from a published organization master sandbox (by ID or name). */
+  master?: string;
   /** Attach an encrypted organization env profile (by ID or name). */
   envProfile?: string;
   idempotencyKey?: string;
@@ -205,6 +241,14 @@ export class RayTrace {
     create(options: CreateEnvProfileOptions): Promise<EnvProfileSummary>;
     update(id: string, options?: UpdateEnvProfileOptions): Promise<EnvProfileSummary>;
     delete(id: string): Promise<{ id: string; deleted: boolean; detached_sandboxes: number }>;
+  };
+  readonly masters: {
+    list(): Promise<MasterSandboxSummary[]>;
+    get(id: string): Promise<MasterSandboxSummary & { versions?: MasterSnapshotSummary[] }>;
+    create(options: { name: string; description?: string; size?: SandboxSize; defaultEnvProfile?: string; setupScript?: string }): Promise<MasterSandboxSummary>;
+    publish(id: string, options?: { wait?: boolean; pollIntervalMs?: number }): Promise<MasterSnapshotSummary>;
+    getVersion(id: string, version: number): Promise<MasterSnapshotSummary>;
+    delete(id: string): Promise<{ id: string; deleted: boolean }>;
   };
   constructor(options?: RayTraceOptions);
 }

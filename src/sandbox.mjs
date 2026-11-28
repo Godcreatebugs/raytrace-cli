@@ -195,12 +195,28 @@ export function buildMultipartUpload(metadata, archive) {
   };
 }
 
-/** Create a cloud sandbox from a packed project. A credit refusal comes back
- * as an ApiError (see isCreditRefusal) for the caller to decide on. */
-export function upload(archive, name, useCredit, size = null, envProfile = null) {
+/** Create a cloud sandbox from a packed project (or empty JSON body when `archive` is null
+ * and `master` is provided). A credit refusal comes back as an ApiError. */
+export function upload(archive, name, useCredit, size = null, envProfile = null, master = null) {
   const cleanName = name.replace(/[^A-Za-z0-9._ -]/g, '-').slice(0, 100);
-  if (envProfile) {
-    const metadata = { name: cleanName, ...(size ? { size } : {}), env_profile: envProfile, ...(useCredit ? { beta_credit: true } : {}) };
+  if (!archive) {
+    const metadata = {
+      name: cleanName,
+      ...(size ? { size } : {}),
+      ...(master ? { master } : {}),
+      ...(envProfile ? { env_profile: envProfile } : {}),
+      ...(useCredit ? { beta_credit: true } : {}),
+    };
+    return call('POST', '/v1/sandboxes', { body: JSON.stringify(metadata), headers: JSON_HEADERS });
+  }
+  if (envProfile || master) {
+    const metadata = {
+      name: cleanName,
+      ...(size ? { size } : {}),
+      ...(master ? { master } : {}),
+      ...(envProfile ? { env_profile: envProfile } : {}),
+      ...(useCredit ? { beta_credit: true } : {}),
+    };
     const { contentType, body } = buildMultipartUpload(metadata, archive);
     return call('POST', '/v1/sandboxes', { body, headers: { 'content-type': contentType } });
   }
@@ -333,29 +349,35 @@ export async function envProfile(id, profileRef, flags = {}) {
 }
 
 export async function create(flags) {
+  if (flags.master) {
+    const masterMod = await import('./master.mjs');
+    return masterMod.createMaster(flags);
+  }
+  const masterRef = flags['from-master'] || null;
   if (flags.repo && !flags.connect) throw new Error('--repo names the GitHub repository to connect to: use it with --connect.');
   if (flags.connect && flags.local) throw new Error('GitHub repositories connect to cloud sandboxes only.');
   if (flags['env-profile'] && flags.local) throw new Error('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
-  const root = repoRoot();
-  if (!root) throw new Error('Run this from inside a Git repository.');
-  const name = flags.name || basename(root);
+  if (masterRef && flags.local) throw new Error('Master sandboxes require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
+  const root = flags.empty ? null : repoRoot();
+  if (!root && !masterRef) throw new Error('Run this from inside a Git repository (or pass --from-master <name> to start with an empty workspace).');
+  const name = flags.name || (root ? basename(root) : `${masterRef}-sandbox`);
   // Which GitHub repository to connect to, worked out before anything is uploaded.
   let connecting = null;
   if (flags.connect) {
-    const repo = flags.repo ? githubRepo(flags.repo) : localRepo(root).repo;
+    const repo = flags.repo ? githubRepo(flags.repo) : (root ? localRepo(root).repo : null);
     if (!repo) {
       throw new Error(flags.repo ? `Not a GitHub repository: ${flags.repo} (use owner/name)`
         : "This repository's origin is not on GitHub. Name the one to connect to: --repo owner/name");
     }
-    connecting = { repo, ...hereFor(repo) };
+    connecting = { repo, ...(root ? hereFor(repo) : {}) };
   }
   const requestedSize = flags.local ? null : validateSize(flags.size);
   // What the machine lacks is said before the project is read, and Lima fetched if agreed.
   const localName = flags.local ? local.sandboxName(flags, root) : null;
   if (flags.local) await local.preflight(flags, { confirm, interactive });
-  const { files, skipped, total } = listProject(root);
+  const project = root ? listProject(root) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, files, skipped, total, archive: await pack(root, files) });
+  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) });
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();
@@ -367,14 +389,17 @@ export async function create(flags) {
     say(`This is your free beta sandbox${betaEnds(beta) ? `, until ${formatCreditDeadline(betaEnds(beta))}` : ''}.`);
   }
   const useCredit = plan === 'use';
-  say(`Packing ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root}`);
-  if (skipped.length) say(`Not uploaded (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
-  const archive = await packArchive(root, files);
-  say(`Creating the ${requestedSize || 'small'} sandbox (the first one on a host takes a little longer)...`);
+  let archive = null;
+  if (project) {
+    say(`Packing ${project.files.length} files (${(project.total / 1048576).toFixed(1)} MiB) from ${root}`);
+    if (project.skipped.length) say(`Not uploaded (${project.skipped.length}): ${project.skipped.slice(0, 8).join(', ')}${project.skipped.length > 8 ? ', ...' : ''}`);
+    archive = await packArchive(root, project.files);
+  }
+  say(`Creating the ${requestedSize || 'small'} sandbox${masterRef ? ` from master "${masterRef}"` : ''} (the first one on a host takes a little longer)...`);
   const envProfileName = flags['env-profile'] || null;
   let box;
   try {
-    box = await upload(archive, name, useCredit, requestedSize, envProfileName);
+    box = await upload(archive, name, useCredit, requestedSize, envProfileName, masterRef);
   } catch (error) {
     if (!useCredit || !isCreditRefusal(error)) throw formatActionError(error);
     say(error.status === 410 ? 'Your free beta sandbox expired before it was created.'
@@ -383,13 +408,16 @@ export async function create(flags) {
       throw new Error('Not created as your free beta sandbox; no sandbox was created.');
     }
     try {
-      box = await upload(archive, name, false, requestedSize, envProfileName);
+      box = await upload(archive, name, false, requestedSize, envProfileName, masterRef);
     } catch (retryError) {
       throw formatActionError(retryError);
     }
   }
   const actualSize = box.size || requestedSize;
   say(`\nSandbox ${box.id}${actualSize ? ` (${actualSize})` : ''} is running.`);
+  if (box.master_name) {
+    say(`Master environment: ${box.master_name}${box.master_version ? ` v${box.master_version}` : ''} (/opt/env pre-loaded).`);
+  }
   if (box.env_profile_name) {
     say(`Env profile attached: ${box.env_profile_name} (injected at command/shell exec time; values scrubbed from traces).`);
   }
@@ -425,9 +453,10 @@ export async function list(flags = {}) {
     const age = Math.round((Date.now() - created) / 60000);
     const status = box.restoring ? 'restoring' : String(box.status);
     const size = box.size ? `  ${String(box.size).padEnd(6)}` : '';
+    const masterTag = box.master_name ? `  master:${box.master_name}${box.master_version ? `@v${box.master_version}` : ''}` : '';
     const envTag = box.env_profile_name ? `  env:${box.env_profile_name}` : '';
     const beta = box.beta ? `  Beta${betaEnds(box) ? ` (until ${formatCreditDeadline(betaEnds(box))})` : ''}` : '';
-    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${envTag}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
+    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${masterTag}${envTag}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
   }
 }
 

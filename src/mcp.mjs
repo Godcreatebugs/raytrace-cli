@@ -87,6 +87,7 @@ const TOOLS = [
         agent: agentSchema,
         github: { type: 'boolean', description: "Cloud only: also make the sandbox a clone of the project's GitHub repository (its origin), on a branch its agent may push to. Needs the RayTrace GitHub App connected for the user's organization." },
         github_repo: { type: 'string', description: 'With github: the GitHub repository to connect to instead of the origin, as owner/name.' },
+        master: { type: 'string', description: 'Cloud only: initialize /opt/env dependencies from a published organization master sandbox (by ID or name).' },
         env_profile: { type: 'string', description: 'Cloud only: attach an encrypted organization env profile (by ID or name). Values are injected only at command/shell exec time and scrubbed from recorded traces.' },
         without_beta_credit: { type: 'boolean', description: "Create a regular sandbox, not the user's free beta sandbox. Only after the user agrees, when create_sandbox reported their free beta sandbox expired or already created." },
       },
@@ -345,9 +346,10 @@ function githubTarget(root, wanted, named) {
 }
 
 async function createSandbox({ path, name, local = false, install_lima: installLima = false, connect = true, agent = 'claude',
-  github: wantGithub = false, github_repo: namedRepo, env_profile: envProfile, without_beta_credit: plain = false }, step) {
+  github: wantGithub = false, github_repo: namedRepo, master, env_profile: envProfile, without_beta_credit: plain = false }, step) {
   if (!AGENTS[agent]) throw new ToolError(`agent must be one of: ${Object.keys(AGENTS).join(', ')}.`);
   if (local && (wantGithub || namedRepo !== undefined)) throw new ToolError('GitHub repositories connect to cloud sandboxes only; leave out github for a local sandbox.');
+  if (local && master !== undefined && master !== '') throw new ToolError('Master sandboxes apply to cloud sandboxes only; leave out master for a local sandbox.');
   if (local && envProfile !== undefined && envProfile !== '') throw new ToolError('Env profiles apply to cloud sandboxes only; leave out env_profile for a local sandbox.');
   const root = await projectRoot(path);
   if (local) return createLocal(root, name, installLima, connect && agent, step);
@@ -367,7 +369,7 @@ async function createSandbox({ path, name, local = false, install_lima: installL
   step('Creating the sandbox');
   let box;
   try {
-    box = await upload(archive, name || basename(root), useCredit, null, envProfile || null);
+    box = await upload(archive, name || basename(root), useCredit, null, envProfile || null, master || null);
   } catch (error) {
     if (!useCredit || !isCreditRefusal(error)) throw error;
     throw new ToolError(`No sandbox was created: the user's free beta sandbox ${error.status === 410 ? 'expired before it was created' : 'was already created'}. `
