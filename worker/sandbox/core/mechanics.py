@@ -716,15 +716,17 @@ def start(sid):
         guardrails(sid, inspect(sid))
     remember(sid)
 
-def shell(sid, agent=None):
+def shell(sid, agent=None, env_file=None):
     """An interactive shell in a started sandbox (start() first); with `agent`,
-    that agent first, without approval prompts. Returns the shell's exit code.
-    Exiting never stops or removes the sandbox."""
+    that agent first, without approval prompts. With `env_file`, passes that
+    host file to `docker exec --env-file` for this session only. Returns the
+    shell's exit code. Exiting never stops or removes the sandbox."""
     line = 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
     if agent:
         name, command = AGENTS[agent]
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '
-    return subprocess.run(['docker', 'exec', '-it', sid, '/bin/bash', '-c', line+'exec /bin/bash'], check=False).returncode
+    env_args = ['--env-file', str(env_file)] if env_file else []
+    return subprocess.run(['docker', 'exec', '-it', *env_args, sid, '/bin/bash', '-c', line+'exec /bin/bash'], check=False).returncode
 
 def stop(sid):
     inspect(sid)

@@ -380,11 +380,39 @@ class Sandbox:
                                   body={'minutes': minutes})
         return data
 
+    def get_env_profile(self) -> dict[str, Any] | None:
+        _, data = self._t.request('GET', f'/v1/sandboxes/{urllib.parse.quote(self.id)}/env-profile')
+        return (data or {}).get('env_profile')
+
+    def set_env_profile(self, env_profile: str | None) -> dict[str, Any] | None:
+        _, data = self._t.request('PUT', f'/v1/sandboxes/{urllib.parse.quote(self.id)}/env-profile',
+                                  body={'env_profile': env_profile})
+        prof = (data or {}).get('env_profile')
+        self.info['env_profile_id'] = prof.get('id') if isinstance(prof, dict) else None
+        self.info['env_profile_name'] = prof.get('name') if isinstance(prof, dict) else None
+        return prof
+
     def destroy(self, *, keep_traces: bool = False) -> dict[str, Any]:
         qs = '?keep_traces=1' if keep_traces else ''
         _, data = self._t.request('DELETE', f'/v1/sandboxes/{urllib.parse.quote(self.id)}{qs}')
         self.info['status'] = 'deleted'
         return data
+
+
+def _build_multipart_sandbox_body(metadata: dict[str, Any], archive: bytes) -> tuple[str, bytes]:
+    boundary = f'----RayTracePyBoundary{uuid.uuid4().hex[:24]}'
+    parts = [
+        (f'--{boundary}\r\n'
+         'Content-Disposition: form-data; name="metadata"; filename="metadata.json"\r\n'
+         'Content-Type: application/json\r\n\r\n').encode('utf-8'),
+        json.dumps(metadata).encode('utf-8'),
+        (f'\r\n--{boundary}\r\n'
+         'Content-Disposition: form-data; name="archive"; filename="project.tar.gz"\r\n'
+         'Content-Type: application/gzip\r\n\r\n').encode('utf-8'),
+        archive,
+        f'\r\n--{boundary}--\r\n'.encode('utf-8'),
+    ]
+    return f'multipart/form-data; boundary={boundary}', b''.join(parts)
 
 
 class _SandboxesResource:
@@ -404,7 +432,7 @@ class _SandboxesResource:
     def create(self, *, name: str | None = None, size: str = 'small', archive: bytes | None = None,
                files: Mapping[str, str | bytes] | None = None, directory: str | os.PathLike[str] | None = None,
                repo: str | None = None, ref: str | None = None, connect: bool = False,
-               idempotency_key: str | None = None) -> Sandbox:
+               env_profile: str | None = None, idempotency_key: str | None = None) -> Sandbox:
         """With connect=True and `repo` a GitHub repository: after the upload,
         attach it and make /workspace a clone of it on the branch the agent may
         push to (see Sandbox.connect_repo). With `directory` or `files`, those
@@ -426,14 +454,21 @@ class _SandboxesResource:
                 raise ValueError('Provide one of archive, files, directory, or repo')
         derived = name or (repo_name(repo) if repo else 'sandbox')
         clean_name = re.sub(r'[^A-Za-z0-9._ -]', '-', derived)[:100] or 'sandbox'
-        headers = {
-            'Content-Type': 'application/gzip',
-            'X-RayTrace-Name': clean_name,
-            'X-RayTrace-Size': size,
-        }
+        if env_profile:
+            ctype, body = _build_multipart_sandbox_body(
+                {'name': clean_name, 'size': size, 'env_profile': env_profile}, payload
+            )
+            headers = {'Content-Type': ctype}
+        else:
+            headers = {
+                'Content-Type': 'application/gzip',
+                'X-RayTrace-Name': clean_name,
+                'X-RayTrace-Size': size,
+            }
+            body = payload
         if idempotency_key:
             headers['Idempotency-Key'] = idempotency_key
-        _, data = self._t.request('POST', '/v1/sandboxes', headers=headers, body=payload)
+        _, data = self._t.request('POST', '/v1/sandboxes', headers=headers, body=body)
         sandbox = Sandbox(self._t, data)
         if connect:
             try:
@@ -477,6 +512,52 @@ class _ApiKeysResource:
         return data
 
 
+class _EnvProfilesResource:
+    def __init__(self, transport: _Transport):
+        self._t = transport
+
+    def list(self) -> list[dict[str, Any]]:
+        _, data = self._t.request('GET', '/v1/env-profiles')
+        return (data or {}).get('profiles', [])
+
+    def get(self, profile_id: str) -> dict[str, Any]:
+        _, data = self._t.request('GET', f'/v1/env-profiles/{urllib.parse.quote(profile_id)}')
+        return data
+
+    def create(self, name: str, *, variables: Mapping[str, str] | None = None,
+               description: str = '', member_usable: bool = True) -> dict[str, Any]:
+        _, data = self._t.request('POST', '/v1/env-profiles', body={
+            'name': name,
+            'description': description,
+            'member_usable': member_usable,
+            'variables': dict(variables or {}),
+        })
+        return data
+
+    def update(self, profile_id: str, *, name: str | None = None, description: str | None = None,
+               member_usable: bool | None = None, variables: Mapping[str, str] | None = None,
+               set_vars: Mapping[str, str] | None = None, unset: list[str] | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if name is not None:
+            body['name'] = name
+        if description is not None:
+            body['description'] = description
+        if member_usable is not None:
+            body['member_usable'] = member_usable
+        if variables is not None:
+            body['variables'] = dict(variables)
+        if set_vars is not None:
+            body['set'] = dict(set_vars)
+        if unset is not None:
+            body['unset'] = list(unset)
+        _, data = self._t.request('PUT', f'/v1/env-profiles/{urllib.parse.quote(profile_id)}', body=body)
+        return data
+
+    def delete(self, profile_id: str) -> dict[str, Any]:
+        _, data = self._t.request('DELETE', f'/v1/env-profiles/{urllib.parse.quote(profile_id)}')
+        return data
+
+
 class RayTrace:
     def __init__(self, api_key: str | None = None, base_url: str | None = None,
                  transport: Callable[..., tuple[int, Any]] | None = None):
@@ -488,3 +569,4 @@ class RayTrace:
         self.sandboxes = _SandboxesResource(self._t)
         self.usage = _UsageResource(self._t)
         self.api_keys = _ApiKeysResource(self._t)
+        self.env_profiles = _EnvProfilesResource(self._t)

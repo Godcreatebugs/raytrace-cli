@@ -30,9 +30,13 @@ Get started in the cloud (preview):
 
 Cloud sandboxes:
   raytrace auth login|status|logout         your RayTrace sign-in
-  raytrace sandbox create [--name <name>] [--size small|medium|large]
+  raytrace sandbox create [--name <name>] [--size small|medium|large] [--env-profile <name>]
                                             upload this Git repository to a new sandbox
                                             (up to 200 MiB, 25 MiB a file, 20,000 files; default: small)
+  raytrace sandbox env-profile [id] [<name> | --detach]
+                                            view, attach, or detach a cloud sandbox's env profile
+  raytrace env-profile list | create <name> | delete <id-or-name>
+                                            manage encrypted org env profiles (cloud, org admins)
   raytrace sandbox create --connect [--repo owner/name]
                                             the same, then make it a clone of the repository's
                                             GitHub origin (or --repo) that its agent can fetch
@@ -233,9 +237,11 @@ if (command === 'sandbox') {
       repo: { type: 'string' },
       add: { type: 'string', multiple: true },
       remove: { type: 'string', multiple: true },
+      'env-profile': { type: 'string' },
+      detach: { type: 'boolean' },
     } });
   } catch (error) { console.error(`${error.message}\n\nRun \`raytrace help\` for usage.`); process.exit(2); }
-  const [sub, id] = parsed.positionals;
+  const [sub, id, extraArg] = parsed.positionals;
   if (sub === 'destroy' && parsed.values['delete-logs'] && parsed.values['keep-logs']) {
     console.error('raytrace sandbox destroy: Pick one: --delete-logs or --keep-logs.'); process.exit(2);
   }
@@ -249,12 +255,44 @@ if (command === 'sandbox') {
     destroy: () => sandbox.destroy(id, parsed.values),
     files: () => sandbox.files(id, parsed.values),
     repos: () => sandbox.repos(id, parsed.values),
+    'env-profile': () => sandbox.envProfile(id, extraArg, parsed.values),
   };
   const action = actions[sub];
   if (!sub) { console.error(SANDBOX_HELP); process.exit(2); }
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'sandbox')); process.exit(2); }
   try { await action(); process.exit(0); }
   catch (error) { console.error(`raytrace sandbox ${sub}: ${error.message}`); process.exit(1); }
+}
+
+if (command === 'env-profile') {
+  const usage = 'Usage: raytrace env-profile list | create <name> [--from-file <path>] [--var KEY=VALUE ...] [--description <text>] [--admin-only] | delete <id-or-name> [--yes]';
+  let parsed;
+  try {
+    parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
+      yes: { type: 'boolean', short: 'y' },
+      description: { type: 'string' },
+      'admin-only': { type: 'boolean' },
+      'from-file': { type: 'string' },
+      var: { type: 'string', multiple: true },
+      local: { type: 'boolean' },
+    } });
+  } catch (error) { console.error(`${error.message}\n\n${usage}`); process.exit(2); }
+  if (parsed.values.local) {
+    console.error('raytrace env-profile: Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
+    process.exit(2);
+  }
+  const [sub, target, ...extra] = parsed.positionals;
+  if (!sub || extra.length) { console.error(usage); process.exit(2); }
+  const envMod = await import('../src/env-profile.mjs');
+  const actions = {
+    list: () => envMod.listEnvProfiles(),
+    create: () => envMod.createEnvProfile(target, parsed.values),
+    delete: () => envMod.deleteEnvProfile(target, parsed.values),
+  };
+  const action = actions[sub];
+  if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'env-profile')); process.exit(2); }
+  try { await action(); process.exit(0); }
+  catch (error) { console.error(`raytrace env-profile ${sub}: ${error.message}`); process.exit(1); }
 }
 
 if (command === 'upload') {
@@ -404,7 +442,7 @@ const actions = {
 const run = actions[command];
 
 if (!run) {
-  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'export', 'help', 'hook', 'key', 'mcp', 'report', 'sandbox', 'share', 'upload'];
+  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'mcp', 'report', 'sandbox', 'share', 'upload'];
   console.error(unknownCommand(command, names)); process.exit(2);
 }
 try { await run(); }

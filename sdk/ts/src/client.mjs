@@ -1,6 +1,7 @@
 // Shared low-level /v1 HTTP client for @raytrace-cli/sdk.
 // Zero runtime dependencies (Node 20+ native fetch + zlib + crypto).
 import { gzipSync } from 'node:zlib';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -52,6 +53,30 @@ function writeOctal(buf, offset, length, value) {
  */
 export function buildTarGz(files) {
   return buildTarGzWithModes(files);
+}
+
+/** Builds a multipart/form-data body with JSON `metadata` and `.tar.gz` `archive`. */
+export function buildMultipartSandboxBody(metadata, archive) {
+  const boundary = `----RayTraceSdkBoundary${randomBytes(12).toString('hex')}`;
+  const head1 = Buffer.from(
+    `--${boundary}\r\n`
+    + 'Content-Disposition: form-data; name="metadata"; filename="metadata.json"\r\n'
+    + 'Content-Type: application/json\r\n\r\n'
+    + JSON.stringify(metadata)
+    + '\r\n',
+    'utf8',
+  );
+  const head2 = Buffer.from(
+    `--${boundary}\r\n`
+    + 'Content-Disposition: form-data; name="archive"; filename="project.tar.gz"\r\n'
+    + 'Content-Type: application/gzip\r\n\r\n',
+    'utf8',
+  );
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: Buffer.concat([head1, head2, Buffer.from(archive), tail]),
+  };
 }
 
 function buildTarGzWithModes(files, modes = new Map()) {

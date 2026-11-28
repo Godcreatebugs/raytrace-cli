@@ -67,8 +67,9 @@ Unless noted, a function raises `ValueError` on bad input and
   3. Lock its restricted files while it is stopped.
   4. Put back its hook and lists from the host's copies.
   5. Call `remember()`.
-- `shell(sid, agent=None)`: an interactive bash in a started sandbox, optionally
-  starting `claude` or `codex` first. Returns its exit code.
+- `shell(sid, agent=None, env_file=None)`: an interactive bash in a started sandbox,
+  optionally starting `claude` or `codex` first and/or passing a host `--env-file`
+  to `docker exec` for this session only. Returns its exit code.
 - `stop(sid)`.
 - `delete(sid, forget_evidence=False)`: the sandbox must be stopped. Removes:
   - the container;

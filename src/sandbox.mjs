@@ -171,10 +171,40 @@ export function formatActionError(error) {
   return error;
 }
 
+/** Builds a multipart/form-data payload carrying JSON `metadata` and `.tar.gz` `archive`. */
+export function buildMultipartUpload(metadata, archive) {
+  const boundary = `----RayTraceBoundary${randomBytes(12).toString('hex')}`;
+  const head1 = Buffer.from(
+    `--${boundary}\r\n`
+    + 'Content-Disposition: form-data; name="metadata"; filename="metadata.json"\r\n'
+    + 'Content-Type: application/json\r\n\r\n'
+    + JSON.stringify(metadata)
+    + '\r\n',
+    'utf8',
+  );
+  const head2 = Buffer.from(
+    `--${boundary}\r\n`
+    + 'Content-Disposition: form-data; name="archive"; filename="project.tar.gz"\r\n'
+    + 'Content-Type: application/gzip\r\n\r\n',
+    'utf8',
+  );
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: Buffer.concat([head1, head2, Buffer.from(archive), tail]),
+  };
+}
+
 /** Create a cloud sandbox from a packed project. A credit refusal comes back
  * as an ApiError (see isCreditRefusal) for the caller to decide on. */
-export function upload(archive, name, useCredit, size = null) {
-  const headers = { 'content-type': 'application/gzip', 'x-raytrace-name': name.replace(/[^A-Za-z0-9._ -]/g, '-').slice(0, 100) };
+export function upload(archive, name, useCredit, size = null, envProfile = null) {
+  const cleanName = name.replace(/[^A-Za-z0-9._ -]/g, '-').slice(0, 100);
+  if (envProfile) {
+    const metadata = { name: cleanName, ...(size ? { size } : {}), env_profile: envProfile, ...(useCredit ? { beta_credit: true } : {}) };
+    const { contentType, body } = buildMultipartUpload(metadata, archive);
+    return call('POST', '/v1/sandboxes', { body, headers: { 'content-type': contentType } });
+  }
+  const headers = { 'content-type': 'application/gzip', 'x-raytrace-name': cleanName };
   if (size) headers['x-raytrace-size'] = size;
   if (useCredit) headers['x-raytrace-beta-credit'] = '1';
   return call('POST', '/v1/sandboxes', { body: archive, headers });
@@ -270,9 +300,42 @@ export async function repos(id, flags = {}) {
   say(pushRule(targetId));
 }
 
+/** `raytrace sandbox env-profile [id] [<profile-name-or-id> | --detach]` */
+export async function envProfile(id, profileRef, flags = {}) {
+  if (flags.local || (id && local.isLocal(id))) {
+    throw new Error('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
+  }
+  // Allow `raytrace sandbox env-profile <profile-name>` when there is a single cloud sandbox? Keep explicit:
+  // If id is not an rtp-... id and no profileRef was given, treat id as sandbox id so pickId/checkId gives a clear error.
+  const targetId = await pickId(id);
+  if (flags.detach) {
+    await call('PUT', `/v1/sandboxes/${targetId}/env-profile`, { headers: JSON_HEADERS, body: JSON.stringify({ env_profile: null }) });
+    say(`Detached env profile from ${targetId}. New shells and commands will run without it.`);
+    return;
+  }
+  const wanted = profileRef ?? flags['env-profile'];
+  if (wanted) {
+    const res = await call('PUT', `/v1/sandboxes/${targetId}/env-profile`, {
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ env_profile: wanted }),
+    });
+    const prof = res.env_profile;
+    say(`Attached env profile "${prof?.name || wanted}" to ${targetId} (${prof?.key_count ?? 0} vars). New shells and commands will use it.`);
+    return;
+  }
+  const current = await call('GET', `/v1/sandboxes/${targetId}/env-profile`);
+  if (!current.env_profile) {
+    say(`No env profile attached to ${targetId}. Attach one: raytrace sandbox env-profile ${targetId} <profile-name>`);
+    return;
+  }
+  const prof = current.env_profile;
+  say(`Env profile on ${targetId}: ${prof.name} (${prof.id}) · keys: ${(prof.keys || []).join(', ') || '(empty)'}`);
+}
+
 export async function create(flags) {
   if (flags.repo && !flags.connect) throw new Error('--repo names the GitHub repository to connect to: use it with --connect.');
   if (flags.connect && flags.local) throw new Error('GitHub repositories connect to cloud sandboxes only.');
+  if (flags['env-profile'] && flags.local) throw new Error('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
   const root = repoRoot();
   if (!root) throw new Error('Run this from inside a Git repository.');
   const name = flags.name || basename(root);
@@ -308,9 +371,10 @@ export async function create(flags) {
   if (skipped.length) say(`Not uploaded (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
   const archive = await packArchive(root, files);
   say(`Creating the ${requestedSize || 'small'} sandbox (the first one on a host takes a little longer)...`);
+  const envProfileName = flags['env-profile'] || null;
   let box;
   try {
-    box = await upload(archive, name, useCredit, requestedSize);
+    box = await upload(archive, name, useCredit, requestedSize, envProfileName);
   } catch (error) {
     if (!useCredit || !isCreditRefusal(error)) throw formatActionError(error);
     say(error.status === 410 ? 'Your free beta sandbox expired before it was created.'
@@ -319,13 +383,16 @@ export async function create(flags) {
       throw new Error('Not created as your free beta sandbox; no sandbox was created.');
     }
     try {
-      box = await upload(archive, name, false, requestedSize);
+      box = await upload(archive, name, false, requestedSize, envProfileName);
     } catch (retryError) {
       throw formatActionError(retryError);
     }
   }
   const actualSize = box.size || requestedSize;
   say(`\nSandbox ${box.id}${actualSize ? ` (${actualSize})` : ''} is running.`);
+  if (box.env_profile_name) {
+    say(`Env profile attached: ${box.env_profile_name} (injected at command/shell exec time; values scrubbed from traces).`);
+  }
   if (box.credit_applied) {
     say(`Your free beta sandbox${betaEnds(box) ? `, until ${formatCreditDeadline(betaEnds(box))}` : ''}. It shows as Beta in the dashboard.`);
   }
@@ -358,8 +425,9 @@ export async function list(flags = {}) {
     const age = Math.round((Date.now() - created) / 60000);
     const status = box.restoring ? 'restoring' : String(box.status);
     const size = box.size ? `  ${String(box.size).padEnd(6)}` : '';
+    const envTag = box.env_profile_name ? `  env:${box.env_profile_name}` : '';
     const beta = box.beta ? `  Beta${betaEnds(box) ? ` (until ${formatCreditDeadline(betaEnds(box))})` : ''}` : '';
-    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
+    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${envTag}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
   }
 }
 

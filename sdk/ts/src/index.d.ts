@@ -27,6 +27,37 @@ export interface SandboxSummary {
   restored_from_archive?: boolean;
   restore_warning?: string;
   restore_error?: string;
+  env_profile_id?: string | null;
+  env_profile_name?: string | null;
+}
+
+export interface EnvProfileSummary {
+  id: string;
+  org_id?: string;
+  name: string;
+  description: string;
+  member_usable: boolean;
+  keys: string[];
+  key_count: number;
+  created_by?: string | null;
+  created: number;
+  updated: number;
+}
+
+export interface CreateEnvProfileOptions {
+  name: string;
+  description?: string;
+  memberUsable?: boolean;
+  variables: Record<string, string>;
+}
+
+export interface UpdateEnvProfileOptions {
+  name?: string;
+  description?: string;
+  memberUsable?: boolean;
+  variables?: Record<string, string>;
+  set?: Record<string, string>;
+  unset?: string[];
 }
 
 export interface CreateSandboxOptions {
@@ -47,6 +78,8 @@ export interface CreateSandboxOptions {
    * what is uploaded and `repo` is only what it is connected to.
    */
   connect?: boolean;
+  /** Attach an encrypted organization env profile (by ID or name). */
+  envProfile?: string;
   idempotencyKey?: string;
 }
 
@@ -122,9 +155,15 @@ export interface SandboxRepos {
   set(repos: string[]): Promise<string[]>;
 }
 
+export interface SandboxEnvProfile {
+  get(): Promise<EnvProfileSummary | null>;
+  set(envProfile: string | null): Promise<EnvProfileSummary | null>;
+}
+
 export class Sandbox {
   readonly id: string;
   readonly repos: SandboxRepos;
+  readonly envProfile: SandboxEnvProfile;
   /** Set by create({ connect: true }). */
   git?: ConnectedRepo;
   info: SandboxSummary;
@@ -159,6 +198,13 @@ export class RayTrace {
     create(name: string): Promise<ApiKeyCreated>;
     list(): Promise<ApiKeySummary[]>;
     revoke(id: string): Promise<{ id: string; revoked: boolean }>;
+  };
+  readonly envProfiles: {
+    list(): Promise<EnvProfileSummary[]>;
+    get(id: string): Promise<EnvProfileSummary>;
+    create(options: CreateEnvProfileOptions): Promise<EnvProfileSummary>;
+    update(id: string, options?: UpdateEnvProfileOptions): Promise<EnvProfileSummary>;
+    delete(id: string): Promise<{ id: string; deleted: boolean; detached_sandboxes: number }>;
   };
   constructor(options?: RayTraceOptions);
 }

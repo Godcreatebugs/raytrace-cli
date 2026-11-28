@@ -1,0 +1,108 @@
+// `raytrace env-profile`: manage encrypted org-scoped Env Profiles on RayTrace cloud.
+// Secrets live in the control plane, are injected only at command/shell exec time,
+// and are scrubbed from recorded traces and command output.
+import { readFileSync } from 'node:fs';
+import { call } from './api.mjs';
+import { ask, askSecret, confirm, interactive } from './prompt.mjs';
+
+const say = (line = '') => console.log(line);
+const JSON_HEADERS = { 'content-type': 'application/json' };
+const PROFILE_ID = /^envp-[a-f0-9]{32}$/;
+
+/** Parses KEY=VALUE lines from a .env-style file (ignores blank lines and # comments). */
+export function parseEnvFile(text) {
+  const vars = {};
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const stripped = line.startsWith('export ') ? line.slice(7).trim() : line;
+    const eq = stripped.indexOf('=');
+    if (eq <= 0) throw new Error(`Invalid env line (expected KEY=VALUE): ${line.slice(0, 60)}`);
+    const key = stripped.slice(0, eq).trim();
+    let value = stripped.slice(eq + 1);
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    vars[key] = value;
+  }
+  return vars;
+}
+
+/** Parses repeated `--var KEY=VALUE` flags into `{KEY: VALUE}`. */
+export function parseVarPairs(pairs = []) {
+  const vars = {};
+  for (const pair of pairs) {
+    const eq = String(pair).indexOf('=');
+    if (eq <= 0) throw new Error(`Invalid --var "${pair}" (expected KEY=VALUE).`);
+    const key = pair.slice(0, eq).trim();
+    vars[key] = pair.slice(eq + 1);
+  }
+  return vars;
+}
+
+export async function listEnvProfiles() {
+  const res = await call('GET', '/v1/env-profiles');
+  const profiles = res.profiles || [];
+  if (!profiles.length) {
+    say('No env profiles yet. Create one: raytrace env-profile create <name> --from-file .env');
+    return;
+  }
+  for (const p of profiles) {
+    const access = p.member_usable ? 'members' : 'admins-only';
+    const keys = (p.keys || []).length ? p.keys.join(', ') : '(empty)';
+    say(`${p.id}  ${p.name.padEnd(20)}  ${access.padEnd(11)}  ${p.key_count} var${p.key_count === 1 ? '' : 's'}  [${keys}]`);
+  }
+}
+
+export async function createEnvProfile(name, flags = {}) {
+  if (!name) throw new Error('Usage: raytrace env-profile create <name> [--from-file <path>] [--var KEY=VALUE ...] [--description <text>] [--admin-only]');
+  let variables = {};
+  if (flags['from-file']) {
+    variables = { ...variables, ...parseEnvFile(readFileSync(flags['from-file'], 'utf8')) };
+  }
+  if (flags.var?.length) {
+    variables = { ...variables, ...parseVarPairs(flags.var) };
+  }
+  if (!Object.keys(variables).length && interactive()) {
+    say('Enter variables (blank key name to finish; values are not echoed):');
+    while (true) {
+      const key = (await ask('  KEY (blank to finish): ')).trim();
+      if (!key) break;
+      const value = await askSecret(`  Value for ${key}: `);
+      variables[key] = value;
+    }
+  }
+  const created = await call('POST', '/v1/env-profiles', {
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      name,
+      description: flags.description || '',
+      member_usable: !flags['admin-only'],
+      variables,
+    }),
+  });
+  say(`Created env profile ${created.name} (${created.id}) with ${created.key_count} variable${created.key_count === 1 ? '' : 's'}.`);
+  say('Values are encrypted at rest and scrubbed from recorded traces and command output.');
+}
+
+async function resolveProfileId(ref) {
+  if (PROFILE_ID.test(ref)) return ref;
+  const res = await call('GET', '/v1/env-profiles');
+  const match = (res.profiles || []).find((p) => p.name.toLowerCase() === ref.toLowerCase());
+  if (!match) throw new Error(`Env profile "${ref}" was not found. List available profiles: raytrace env-profile list`);
+  return match.id;
+}
+
+export async function deleteEnvProfile(ref, flags = {}) {
+  if (!ref) throw new Error('Usage: raytrace env-profile delete <id-or-name> [--yes]');
+  const id = await resolveProfileId(ref);
+  if (!flags.yes) {
+    if (!interactive()) throw new Error('Pass --yes to delete an env profile without a prompt.');
+    if (!(await confirm(`Delete env profile ${ref} (${id})? Any sandboxes using it will be detached.`, false))) {
+      say('Not deleted.');
+      return;
+    }
+  }
+  const result = await call('DELETE', `/v1/env-profiles/${id}`);
+  say(`Deleted env profile ${id}${result.detached_sandboxes ? ` (detached from ${result.detached_sandboxes} sandbox${result.detached_sandboxes === 1 ? '' : 'es'})` : ''}.`);
+}

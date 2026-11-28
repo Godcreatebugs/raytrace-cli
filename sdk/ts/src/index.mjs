@@ -1,6 +1,6 @@
 // @raytrace-cli/sdk — Typed high-level SDK over RayTrace's frozen /v1 API.
 import { randomBytes } from 'node:crypto';
-import { RayTraceClient, RayTraceError, buildTarGz, archiveFromDirectory, archiveFromRepo, repoName, githubRepo, workBranch, connectScript } from './client.mjs';
+import { RayTraceClient, RayTraceError, buildTarGz, buildMultipartSandboxBody, archiveFromDirectory, archiveFromRepo, repoName, githubRepo, workBranch, connectScript } from './client.mjs';
 
 export { RayTraceClient, RayTraceError, buildTarGz, archiveFromDirectory, archiveFromRepo, githubRepo, workBranch, connectScript };
 
@@ -39,12 +39,38 @@ class SandboxRepos {
   }
 }
 
+class SandboxEnvProfile {
+  constructor(client, sandbox) {
+    this._client = client;
+    this._sandbox = sandbox;
+    this._path = `/v1/sandboxes/${encodeURIComponent(sandbox.id)}/env-profile`;
+  }
+
+  async get() {
+    const { data } = await this._client.request('GET', this._path);
+    return data?.env_profile || null;
+  }
+
+  /** Attaches an env profile by ID or name, or detaches when passed null. */
+  async set(envProfile) {
+    const { data } = await this._client.request('PUT', this._path, { body: { env_profile: envProfile ?? null } });
+    const prof = data?.env_profile || null;
+    this._sandbox.info = {
+      ...this._sandbox.info,
+      env_profile_id: prof?.id ?? null,
+      env_profile_name: prof?.name ?? null,
+    };
+    return prof;
+  }
+}
+
 export class Sandbox {
   constructor(client, info) {
     this._client = client;
     this.id = info.id;
     this.info = info;
     this.repos = new SandboxRepos(client, info.id);
+    this.envProfile = new SandboxEnvProfile(client, this);
   }
 
   get status() { return this.info.status; }
@@ -163,7 +189,7 @@ class SandboxesResource {
     return found;
   }
 
-  async create({ name = undefined, size = 'small', archive = undefined, files = undefined, dir = undefined, repo = undefined, ref = undefined, connect = false, idempotencyKey = undefined } = {}) {
+  async create({ name = undefined, size = 'small', archive = undefined, files = undefined, dir = undefined, repo = undefined, ref = undefined, connect = false, envProfile = undefined, idempotencyKey = undefined } = {}) {
     if (connect) {
       // Checked before anything is uploaded: connectScript throws on a ref it would not run.
       if (!githubRepo(repo)) throw new Error('connect needs repo: a GitHub repository, as owner/name');
@@ -183,13 +209,22 @@ class SandboxesResource {
     }
     const derivedName = name || (repo ? repoName(repo) : 'sandbox');
     const cleanName = String(derivedName).replace(/[^A-Za-z0-9._ -]/g, '-').slice(0, 100) || 'sandbox';
-    const headers = {
-      'Content-Type': 'application/gzip',
-      'X-RayTrace-Name': cleanName,
-      'X-RayTrace-Size': size,
-    };
+    let headers;
+    let body;
+    if (envProfile) {
+      const mp = buildMultipartSandboxBody({ name: cleanName, size, env_profile: envProfile }, payload);
+      headers = { 'Content-Type': mp.contentType };
+      body = mp.body;
+    } else {
+      headers = {
+        'Content-Type': 'application/gzip',
+        'X-RayTrace-Name': cleanName,
+        'X-RayTrace-Size': size,
+      };
+      body = payload;
+    }
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
-    const { data } = await this._client.request('POST', '/v1/sandboxes', { headers, body: payload });
+    const { data } = await this._client.request('POST', '/v1/sandboxes', { headers, body });
     const sandbox = new Sandbox(this._client, data);
     if (connect) {
       try {
@@ -237,12 +272,53 @@ class ApiKeysResource {
   }
 }
 
+class EnvProfilesResource {
+  constructor(client) {
+    this._client = client;
+  }
+
+  async list() {
+    const { data } = await this._client.request('GET', '/v1/env-profiles');
+    return data?.profiles || [];
+  }
+
+  async get(id) {
+    const { data } = await this._client.request('GET', `/v1/env-profiles/${encodeURIComponent(id)}`);
+    return data;
+  }
+
+  async create({ name, description = '', memberUsable = true, variables = {} }) {
+    const { data } = await this._client.request('POST', '/v1/env-profiles', {
+      body: { name, description, member_usable: memberUsable, variables },
+    });
+    return data;
+  }
+
+  async update(id, { name = undefined, description = undefined, memberUsable = undefined, variables = undefined, set = undefined, unset = undefined } = {}) {
+    const body = {};
+    if (name !== undefined) body.name = name;
+    if (description !== undefined) body.description = description;
+    if (memberUsable !== undefined) body.member_usable = memberUsable;
+    if (variables !== undefined) body.variables = variables;
+    if (set !== undefined) body.set = set;
+    if (unset !== undefined) body.unset = unset;
+    const { data } = await this._client.request('PUT', `/v1/env-profiles/${encodeURIComponent(id)}`, { body });
+    return data;
+  }
+
+  async delete(id) {
+    const { data } = await this._client.request('DELETE', `/v1/env-profiles/${encodeURIComponent(id)}`);
+    return data;
+  }
+}
+
 export class RayTrace {
   constructor(options = {}) {
     this.client = new RayTraceClient(options);
     this.sandboxes = new SandboxesResource(this.client);
     this.usage = new UsageResource(this.client);
     this.apiKeys = new ApiKeysResource(this.client);
+    this.envProfiles = new EnvProfilesResource(this.client);
   }
 }
 
