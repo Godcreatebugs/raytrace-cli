@@ -32,13 +32,10 @@ Cloud sandboxes:
   raytrace auth login|status|logout         your RayTrace sign-in
   raytrace sandbox create [--name <name>] [--size small|medium|large] [--from-master <name>] [--env-profile <name>]
                                             upload this Git repository to a new sandbox
-                                            (up to 200 MiB, 25 MiB a file, 20,000 files; default: small)
-  raytrace sandbox create --master --name <name> [--description <text>]
-                                            create an org master sandbox for pre-installed /opt/env dependencies (admins)
-  raytrace sandbox publish <master>         freeze an immutable snapshot of a master sandbox's /opt/env (admins)
-  raytrace sandbox masters                  list your organization's master sandboxes and detected dependencies
-  raytrace sandbox delete-master <master> [--yes]
-                                            delete a master sandbox (admins)
+                                            (up to 200 MiB, 25 MiB a file, 20,000 files; default: small;
+                                            or --master --name <name> for an org master sandbox)
+  raytrace sandbox masters | publish <master> | delete-master <master> [--yes]
+                                            list, publish, or delete org master sandboxes (/opt/env)
   raytrace sandbox env-profile [id] [<name> | --detach]
                                             view, attach, or detach a cloud sandbox's env profile
   raytrace env-profile list | create <name> | delete <id-or-name>
