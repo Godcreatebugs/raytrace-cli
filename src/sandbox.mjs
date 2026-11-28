@@ -312,8 +312,54 @@ export async function repos(id, flags = {}) {
     return;
   }
   say(`GitHub repositories ${targetId} may open:`);
-  for (const repo of list) say(`  ${repo}`);
+  for (const repo of list) {
+    if (typeof repo === 'string') say(`  ${repo}`);
+    else if (repo && typeof repo === 'object') say(`  ${repo.repo}${repo.mode === 'read' ? '  (read-only)' : ''}`);
+  }
   say(pushRule(targetId));
+}
+
+const GIT_INHERIT_MODES = ['none', 'read', 'write'];
+
+/** `raytrace sandbox branch <parent-id> --name <name> [--size small|medium|large] [--no-inherit-workspace] [--inherit-git none|read|write] [--inherit-env-profile] [--env-profile <name>]` */
+export async function branch(parentId, flags = {}) {
+  if (flags.local || (parentId && local.isLocal(parentId))) {
+    throw new Error('Parent -> Child sandbox branching requires a hosted RayTrace account and applies to cloud sandboxes only; omit --local.');
+  }
+  const targetId = await pickId(parentId);
+  const requestedSize = validateSize(flags.size);
+  const gitMode = String(flags['inherit-git'] ?? 'none').trim().toLowerCase();
+  if (!GIT_INHERIT_MODES.includes(gitMode)) {
+    throw new Error(`Invalid --inherit-git "${flags['inherit-git']}". Choose one of: ${GIT_INHERIT_MODES.join(', ')}.`);
+  }
+  const inheritWorkspace = flags['no-inherit-workspace'] ? false : true;
+  const inheritEnvProfile = Boolean(flags['inherit-env-profile']);
+  const body = {
+    ...(flags.name ? { name: flags.name } : {}),
+    ...(requestedSize ? { size: requestedSize } : {}),
+    inherit_workspace: inheritWorkspace,
+    inherit_git: gitMode,
+    inherit_env_profile: inheritEnvProfile,
+    ...(flags['env-profile'] ? { env_profile: flags['env-profile'] } : {}),
+    ...(flags['parent-turn'] ? { parent_turn_id: flags['parent-turn'] } : {}),
+  };
+  say(`Branching sandbox from ${targetId}...`);
+  let child;
+  try {
+    child = await call('POST', `/v1/sandboxes/${targetId}/branch`, { body: JSON.stringify(body), headers: JSON_HEADERS });
+  } catch (error) {
+    throw formatActionError(error);
+  }
+  say(`\nBranched sandbox ${child.id} (${child.name || 'child'}) from ${targetId}.`);
+  const details = [];
+  if (inheritWorkspace) details.push('workspace cloned');
+  else details.push('empty workspace');
+  if (child.master_name) details.push(`master: ${child.master_name}${child.master_version ? ` v${child.master_version}` : ''}`);
+  if (gitMode !== 'none') details.push(`git: ${gitMode}`);
+  if (child.env_profile_name) details.push(`env profile: ${child.env_profile_name}`);
+  say(`  ${details.join(' · ')} · fresh /home/node (no parent credentials copied)`);
+  say(`  Connect: raytrace connect ${child.id}`);
+  return child;
 }
 
 /** `raytrace sandbox env-profile [id] [<profile-name-or-id> | --detach]` */

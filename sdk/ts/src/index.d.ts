@@ -32,6 +32,20 @@ export interface SandboxSummary {
   master_id?: string | null;
   master_version?: number | null;
   master_name?: string | null;
+  parent_sandbox_id?: string | null;
+  parent_sandbox_name?: string | null;
+  parent_turn_id?: string | null;
+  branched_at?: number | null;
+}
+
+export interface BranchSandboxOptions {
+  name?: string;
+  size?: SandboxSize;
+  inheritWorkspace?: boolean;
+  inheritGit?: 'none' | 'read' | 'write';
+  inheritEnvProfile?: boolean;
+  envProfile?: string;
+  parentTurnId?: string;
 }
 
 export interface MasterSnapshotSummary {
@@ -213,6 +227,7 @@ export class Sandbox {
   stop(): Promise<SandboxSummary>;
   keepAlive(minutes: number): Promise<Record<string, unknown>>;
   destroy(options?: { keepTraces?: boolean }): Promise<Record<string, unknown>>;
+  branch(options?: BranchSandboxOptions): Promise<Sandbox>;
 }
 
 export class RayTraceClient {
@@ -226,6 +241,7 @@ export class RayTrace {
     list(): Promise<Sandbox[]>;
     get(id: string): Promise<Sandbox>;
     create(options: CreateSandboxOptions): Promise<Sandbox>;
+    branch(parentId: string, options?: BranchSandboxOptions): Promise<Sandbox>;
   };
   readonly usage: {
     get(options?: { days?: number }): Promise<UsageSummary>;

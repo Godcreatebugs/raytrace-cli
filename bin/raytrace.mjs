@@ -36,6 +36,8 @@ Cloud sandboxes:
                                             or --master --name <name> for an org master sandbox)
   raytrace sandbox masters | publish <master> | delete-master <master> [--yes]
                                             list, publish, or delete org master sandboxes (/opt/env)
+  raytrace sandbox branch <parent> [--name <name>] [--inherit-git none|read|write] [--inherit-env-profile]
+                                            branch a child sandbox from a parent (cloud; fresh /home/node)
   raytrace sandbox env-profile [id] [<name> | --detach]
                                             view, attach, or detach a cloud sandbox's env profile
   raytrace env-profile list | create <name> | delete <id-or-name>
@@ -248,6 +250,11 @@ if (command === 'sandbox') {
       description: { type: 'string' },
       empty: { type: 'boolean' },
       'no-wait': { type: 'boolean' },
+      'inherit-workspace': { type: 'boolean' },
+      'no-inherit-workspace': { type: 'boolean' },
+      'inherit-git': { type: 'string' },
+      'inherit-env-profile': { type: 'boolean' },
+      'parent-turn': { type: 'string' },
     } });
   } catch (error) { console.error(`${error.message}\n\nRun \`raytrace help\` for usage.`); process.exit(2); }
   const [sub, id, extraArg] = parsed.positionals;
@@ -256,6 +263,7 @@ if (command === 'sandbox') {
   }
   const actions = {
     create: () => sandbox.create(parsed.values),
+    branch: () => sandbox.branch(id, parsed.values),
     list: () => sandbox.list(parsed.values),
     shell: () => sandbox.shell(id, parsed.values),
     start: () => sandbox.start(id, parsed.values),

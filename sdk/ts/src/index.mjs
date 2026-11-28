@@ -170,6 +170,20 @@ export class Sandbox {
     this.info = { ...this.info, ...data, status: 'deleted' };
     return data;
   }
+
+  async branch({ name = undefined, size = undefined, inheritWorkspace = true, inheritGit = 'none', inheritEnvProfile = false, envProfile = undefined, parentTurnId = undefined } = {}) {
+    const body = {
+      ...(name ? { name } : {}),
+      ...(size ? { size } : {}),
+      inherit_workspace: inheritWorkspace,
+      inherit_git: inheritGit,
+      inherit_env_profile: inheritEnvProfile,
+      ...(envProfile ? { env_profile: envProfile } : {}),
+      ...(parentTurnId ? { parent_turn_id: parentTurnId } : {}),
+    };
+    const { data } = await this._client.request('POST', `/v1/sandboxes/${encodeURIComponent(this.id)}/branch`, { body });
+    return new Sandbox(this._client, data);
+  }
 }
 
 class SandboxesResource {
@@ -239,6 +253,20 @@ class SandboxesResource {
       }
     }
     return sandbox;
+  }
+
+  async branch(parentId, options = {}) {
+    const body = {
+      ...(options.name ? { name: options.name } : {}),
+      ...(options.size ? { size: options.size } : {}),
+      inherit_workspace: options.inheritWorkspace ?? true,
+      inherit_git: options.inheritGit ?? 'none',
+      inherit_env_profile: options.inheritEnvProfile ?? false,
+      ...(options.envProfile ? { env_profile: options.envProfile } : {}),
+      ...(options.parentTurnId ? { parent_turn_id: options.parentTurnId } : {}),
+    };
+    const { data } = await this._client.request('POST', `/v1/sandboxes/${encodeURIComponent(parentId)}/branch`, { body });
+    return new Sandbox(this._client, data);
   }
 }
 

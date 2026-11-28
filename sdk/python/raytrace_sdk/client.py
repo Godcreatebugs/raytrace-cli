@@ -398,6 +398,26 @@ class Sandbox:
         self.info['status'] = 'deleted'
         return data
 
+    def branch(self, *, name: str | None = None, size: str | None = None,
+               inherit_workspace: bool = True, inherit_git: str = 'none',
+               inherit_env_profile: bool = False, env_profile: str | None = None,
+               parent_turn_id: str | None = None) -> Sandbox:
+        body: dict[str, Any] = {
+            'inherit_workspace': inherit_workspace,
+            'inherit_git': inherit_git,
+            'inherit_env_profile': inherit_env_profile,
+        }
+        if name:
+            body['name'] = name
+        if size:
+            body['size'] = size
+        if env_profile:
+            body['env_profile'] = env_profile
+        if parent_turn_id:
+            body['parent_turn_id'] = parent_turn_id
+        _, data = self._t.request('POST', f'/v1/sandboxes/{urllib.parse.quote(self.id)}/branch', body=body)
+        return Sandbox(self._t, data)
+
 
 def _build_multipart_sandbox_body(metadata: dict[str, Any], archive: bytes) -> tuple[str, bytes]:
     boundary = f'----RayTracePyBoundary{uuid.uuid4().hex[:24]}'
@@ -495,6 +515,26 @@ class _SandboxesResource:
                 failed.sandbox = sandbox
                 raise failed from error
         return sandbox
+
+    def branch(self, parent_id: str, *, name: str | None = None, size: str | None = None,
+               inherit_workspace: bool = True, inherit_git: str = 'none',
+               inherit_env_profile: bool = False, env_profile: str | None = None,
+               parent_turn_id: str | None = None) -> Sandbox:
+        body: dict[str, Any] = {
+            'inherit_workspace': inherit_workspace,
+            'inherit_git': inherit_git,
+            'inherit_env_profile': inherit_env_profile,
+        }
+        if name:
+            body['name'] = name
+        if size:
+            body['size'] = size
+        if env_profile:
+            body['env_profile'] = env_profile
+        if parent_turn_id:
+            body['parent_turn_id'] = parent_turn_id
+        _, data = self._t.request('POST', f'/v1/sandboxes/{urllib.parse.quote(parent_id)}/branch', body=body)
+        return Sandbox(self._t, data)
 
 
 class _UsageResource:

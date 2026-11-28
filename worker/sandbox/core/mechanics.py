@@ -590,6 +590,194 @@ def finish_create(sid, archive, cid):
     remember(sid)
     return cid
 
+
+def _copy_entry_reflink(src, dst):
+    """Copies one file or directory tree from `src` to `dst` using XFS reflink when supported."""
+    res = subprocess.run(['cp', '-a', '--reflink=auto', str(src), str(dst)],
+                         capture_output=True, text=True, timeout=600)
+    if res.returncode != 0 and ('--reflink' in (res.stderr or '') or 'illegal option' in (res.stderr or '')):
+        res = subprocess.run(['cp', '-a', str(src), str(dst)],
+                             capture_output=True, text=True, timeout=600)
+    if res.returncode != 0:
+        raise RuntimeError(f'reflink copy failed: {(res.stderr or res.stdout).strip()[-240:]}')
+
+
+def _remove_path(path):
+    p = Path(path)
+    if p.is_symlink() or not p.is_dir():
+        p.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(p, ignore_errors=True)
+
+
+def sync_delta_dir(src_dir, dst_dir):
+    """Fast stdlib `os.scandir` reconciler: makes `dst_dir` match `src_dir` exactly.
+    Handles deletions, type swaps, symlink target updates, and file edits including
+    same-tick mtime modifications (by comparing size, mtime_ns, ctime_ns, mode, uid, gid),
+    using `cp -a --reflink=auto` for any missing or modified regular files."""
+    src_root = Path(src_dir)
+    dst_root = Path(dst_dir)
+    dst_root.mkdir(parents=True, exist_ok=True)
+
+    src_entries = {e.name: e for e in os.scandir(src_root)}
+    dst_entries = {e.name: e for e in os.scandir(dst_root)}
+
+    # 1. Remove entries deleted from src
+    for name, de in dst_entries.items():
+        if name not in src_entries:
+            _remove_path(de.path)
+
+    # 2. Reconcile remaining / added entries
+    for name, se in src_entries.items():
+        dst_path = dst_root / name
+        s_st = se.stat(follow_symlinks=False)
+        s_mode = s_st.st_mode
+        de = dst_entries.get(name)
+        d_st = de.stat(follow_symlinks=False) if de is not None else None
+
+        if stat.S_ISLNK(s_mode):
+            target = os.readlink(se.path)
+            if d_st is None or not stat.S_ISLNK(d_st.st_mode) or os.readlink(dst_path) != target:
+                if d_st is not None:
+                    _remove_path(dst_path)
+                os.symlink(target, dst_path)
+                try:
+                    os.lchown(dst_path, s_st.st_uid, s_st.st_gid)
+                except (PermissionError, OSError):
+                    pass
+            continue
+
+        if stat.S_ISDIR(s_mode):
+            if d_st is not None and not stat.S_ISDIR(d_st.st_mode):
+                _remove_path(dst_path)
+                d_st = None
+            if d_st is None:
+                dst_path.mkdir(parents=True, exist_ok=True)
+            sync_delta_dir(se.path, dst_path)
+            try:
+                os.chown(dst_path, s_st.st_uid, s_st.st_gid)
+            except (PermissionError, OSError):
+                pass
+            try:
+                os.chmod(dst_path, stat.S_IMODE(s_mode))
+                os.utime(dst_path, ns=(s_st.st_atime_ns, s_st.st_mtime_ns))
+            except OSError:
+                pass
+            continue
+
+        if stat.S_ISREG(s_mode):
+            unchanged = (
+                d_st is not None
+                and stat.S_ISREG(d_st.st_mode)
+                and d_st.st_size == s_st.st_size
+                and d_st.st_mtime_ns == s_st.st_mtime_ns
+                and d_st.st_ctime_ns >= s_st.st_ctime_ns
+                and stat.S_IMODE(d_st.st_mode) == stat.S_IMODE(s_mode)
+                and d_st.st_uid == s_st.st_uid
+                and d_st.st_gid == s_st.st_gid
+            )
+            if not unchanged:
+                if d_st is not None:
+                    _remove_path(dst_path)
+                _copy_entry_reflink(se.path, dst_path)
+            continue
+
+        # Special files (FIFOs, etc.): replace cleanly if missing
+        if d_st is None:
+            _copy_entry_reflink(se.path, dst_path)
+
+
+def two_pass_sync_dir(src_dir, dst_dir, pause_fn=None, unpause_fn=None):
+    """Two-pass XFS reflink directory sync to minimize Parent pause duration:
+      Pass 1 (unpaused): warm reflink copy of `src_dir` -> `dst_dir`.
+      Pass 2 (paused):   delta reconciliation (additions, edits, deletions)."""
+    src_root = Path(src_dir)
+    dst_root = Path(dst_dir)
+    dst_root.mkdir(parents=True, exist_ok=True)
+    if pause_fn is None:
+        if any(src_root.iterdir()):
+            _copy_entry_reflink(f'{src_root}/.', dst_root)
+        return
+    # Pass 1 while parent runs (best-effort warm copy; transient races fixed in Pass 2).
+    if any(src_root.iterdir()):
+        subprocess.run(['cp', '-a', '--reflink=auto', f'{src_root}/.', str(dst_root)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+    # Pass 2 while parent is paused: exact point-in-time delta sync.
+    pause_fn()
+    try:
+        sync_delta_dir(src_root, dst_root)
+    finally:
+        if unpause_fn is not None:
+            unpause_fn()
+
+
+def _volume_mount_optional(vol_name):
+    res = subprocess.run(['docker', 'volume', 'inspect', '-f', '{{.Mountpoint}}', vol_name],
+                         capture_output=True, text=True, timeout=20)
+    return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+
+
+def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
+           inherit_workspace=True, inherit_env=True):
+    """Creates a Child sandbox branched from `parent_sid`:
+      - Fresh `/home/node` (NEVER copies parent credentials or agent sign-ins).
+      - Optional two-pass reflink clone of `<parent>-workspace` -> `<child>-workspace`.
+      - Optional reflink clone of `<parent>-env` -> `<child>-env` when present.
+    Pauses a running parent only for the short Pass 2 delta sync."""
+    if not re.fullmatch(PROJECT_ID, parent_sid) or not re.fullmatch(PROJECT_ID, child_sid):
+        raise ValueError('Invalid sandbox ID')
+    if parent_sid == child_sid:
+        raise ValueError('Child sandbox ID must differ from parent')
+    parent_state = inspect(parent_sid)
+    parent_running = bool(parent_state.get('State', {}).get('Running'))
+    parent_ws = _volume_mount_optional(f'{parent_sid}-workspace')
+    parent_env = _volume_mount_optional(f'{parent_sid}-env') if inherit_env else None
+    use_env = bool(parent_env)
+    preflight()
+
+    if expect_release is None:
+        cid = create_container(child_sid, ['--label', LABEL + '=' + child_sid], limits,
+                               image_name=image_of(parent_sid), env_volume=use_env)
+    else:
+        with release.lock(shared=True):
+            active = release.active()
+            if not active or active.get('id') != expect_release:
+                raise SystemExit(f'RayTrace: this host runs release {(active or {}).get("id") or "none"}, '
+                                 f'not {expect_release}; no sandbox was created.')
+            cid = create_container(child_sid, ['--label', LABEL + '=' + child_sid, '--label', release.LABEL + '=' + expect_release],
+                                   limits, active['image'], env_volume=use_env)
+
+    child_ws = _volume_mount_optional(f'{child_sid}-workspace')
+    child_env = _volume_mount_optional(f'{child_sid}-env') if use_env else None
+
+    pairs = []
+    if inherit_workspace and parent_ws and child_ws:
+        pairs.append((parent_ws, child_ws))
+    if use_env and parent_env and child_env:
+        pairs.append((parent_env, child_env))
+
+    if pairs:
+        if not parent_running:
+            for src, dst in pairs:
+                if any(Path(src).iterdir()):
+                    _copy_entry_reflink(f'{src}/.', dst)
+        else:
+            # Pass 1 (unpaused) for all pairs, then one single brief pause for Pass 2.
+            for src, dst in pairs:
+                if any(Path(src).iterdir()):
+                    subprocess.run(['cp', '-a', '--reflink=auto', f'{src}/.', str(dst)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+            run('docker', 'pause', parent_sid, stdout=subprocess.DEVNULL)
+            try:
+                for src, dst in pairs:
+                    sync_delta_dir(src, dst)
+            finally:
+                subprocess.run(['docker', 'unpause', parent_sid],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+    remember(child_sid)
+    return cid
+
 def import_archive(cid, archive):
     """The project files of a validated import archive into /workspace, owned by the agent user."""
     # docker cp -a honors the deliberately normalized uid/gid in this tar.

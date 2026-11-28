@@ -81,10 +81,11 @@ test('MCP: tools/list returns standard cloud sandbox tools', async (t) => {
   assert.equal(res.id, 3);
   const tools = res.result.tools;
   assert.ok(Array.isArray(tools));
-  assert.equal(tools.length, 11);
+  assert.equal(tools.length, 12);
 
   const names = tools.map((t) => t.name);
   assert.deepEqual(names.sort(), [
+    'branch_sandbox',
     'cancel_command',
     'connect_sandbox',
     'create_sandbox',

@@ -164,6 +164,27 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
+    name: 'branch_sandbox',
+    title: 'Branch a cloud sandbox',
+    description: 'Create an isolated child cloud sandbox branched from a parent sandbox. Clones /workspace (by default) and /opt/env via fast copy-on-write, starts with a clean /home/node (never copies parent credentials), and optionally inherits attenuated Git access (none, read, or write) or the parent env profile.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        parent: idSchema,
+        name: { type: 'string', minLength: 1, maxLength: 100, description: 'Optional name for the child sandbox.' },
+        size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'Cloud sandbox size (defaults to parent size).' },
+        inherit_workspace: { type: 'boolean', description: 'Clone parent /workspace into the child. Defaults to true.' },
+        inherit_git: { type: 'string', enum: ['none', 'read', 'write'], description: 'Git repository access inherited from parent (attenuated; never escalates above parent). Defaults to "none".' },
+        inherit_env_profile: { type: 'boolean', description: 'Inherit the parent sandbox env profile (re-checked against caller RBAC). Defaults to false.' },
+        env_profile: { type: 'string', minLength: 1, maxLength: 80, description: 'Explicit org env profile (name or envp-... ID) to attach to the child.' },
+        parent_turn_id: { type: 'string', minLength: 1, maxLength: 80, description: 'Optional parent trace/turn ID to link in lineage metadata.' },
+      },
+      required: ['parent'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
     name: 'destroy_sandbox',
     title: 'Destroy a sandbox',
     description: "Delete a sandbox: its files and any sign-in made inside it. Cloud: its recorded traces are deleted too unless keep_traces is true, which only paid plans honour (traces then stay until the plan's retention date). Local: its captured logs are moved to ~/.raytrace/archive unless delete_logs is true. This cannot be undone; confirm with the user first.",
@@ -644,11 +665,36 @@ async function cancelCommand({ id, command_id: commandId }) {
   return report(await commandCall('POST', id, `/${commandId}/cancel`, { body: '{}', headers: { 'content-type': 'application/json' } }));
 }
 
+async function branchSandbox({ parent, name, size, inherit_workspace: inheritWorkspace = true,
+  inherit_git: inheritGit = 'none', inherit_env_profile: inheritEnvProfile = false,
+  env_profile: envProfile, parent_turn_id: parentTurnId }) {
+  cloudOnly(parent); checkId(parent);
+  await requireSignIn();
+  const payload = {
+    ...(name ? { name } : {}),
+    ...(size ? { size } : {}),
+    inherit_workspace: inheritWorkspace,
+    inherit_git: inheritGit,
+    inherit_env_profile: inheritEnvProfile,
+    ...(envProfile ? { env_profile: envProfile } : {}),
+    ...(parentTurnId ? { parent_turn_id: parentTurnId } : {}),
+  };
+  let child;
+  try {
+    child = await call('POST', `/v1/sandboxes/${parent}/branch`, { body: JSON.stringify(payload), headers: { 'content-type': 'application/json' } });
+  } catch (error) {
+    throw new ToolError(error.message);
+  }
+  return text(`Branched sandbox ${child.id} (${child.name || 'child'}) from ${parent}. Connect: raytrace connect ${child.id}`,
+    { sandbox: child, parent_sandbox_id: parent, connect: `raytrace connect ${child.id}` });
+}
+
 const HANDLERS = {
   login: () => login(),
   list_sandboxes: () => listSandboxes(),
   sandbox_status: (args) => sandboxStatus(args),
   create_sandbox: (args, step) => createSandbox(args, step),
+  branch_sandbox: (args) => branchSandbox(args),
   start_sandbox: (args) => lifecycle('start', args),
   stop_sandbox: (args) => lifecycle('stop', args),
   destroy_sandbox: (args) => destroySandbox(args),
