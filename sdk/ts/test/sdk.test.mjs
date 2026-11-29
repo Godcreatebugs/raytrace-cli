@@ -124,3 +124,19 @@ test('sandboxes.get and masters.setupSandbox resolve master setup sandboxes for 
   await assert.rejects(() => memberRt.sandboxes.get(setupId), err => err instanceof RayTraceError && err.status === 404);
   await assert.rejects(() => memberRt.masters.setupSandbox(mid), err => err instanceof RayTraceError && err.status === 404);
 });
+
+test('masters.update rolls back activeVersion and updates setupScript', async () => {
+  const mid = 'mst-' + 'e'.repeat(32);
+  let sent = null;
+  const fetchImpl = mockFetch({
+    [`PUT /v1/masters/${mid}`]: ({ init }) => {
+      sent = JSON.parse(init.body);
+      return { status: 200, body: { id: mid, name: 'py-ml', active_version: sent.active_version, setup_script: sent.setup_script } };
+    },
+  });
+  const rt = new RayTrace({ apiKey: 'rtk_testkey', fetchImpl });
+  const updated = await rt.masters.update(mid, { activeVersion: 1, setupScript: 'pip install numpy' });
+  assert.deepEqual(sent, { active_version: 1, setup_script: 'pip install numpy' });
+  assert.equal(updated.active_version, 1);
+  assert.equal(updated.setup_script, 'pip install numpy');
+});

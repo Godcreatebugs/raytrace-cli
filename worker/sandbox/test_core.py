@@ -23,7 +23,7 @@ FORK = 'rtf-' + 'b' * 32
 
 class VersionTests(unittest.TestCase):
     def test_versions_are_integers_and_the_package_version_is_read(self):
-        self.assertIsInstance(core.CORE_API, int)
+        self.assertEqual(core.CORE_API, 2)
         self.assertIsInstance(core.EVIDENCE_SCHEMA, int)
         package = json.loads((Path(__file__).resolve().parent.parent.parent / 'package.json').read_text())
         self.assertEqual(core.version(), package['version'])
@@ -198,29 +198,194 @@ class CommandLineTests(unittest.TestCase):
         with self.assertRaises(SystemExit), mock.patch('sys.stderr'):
             mechanics.main(argv=['no-such-action', SID])
 
-    def test_fork_credentials_follow_the_callers_policy(self):
-        request = {'parent': SID, 'commit': 'c' * 40, 'session': '12345678-1234-1234-1234-123456789012', 'transcript': '', 'hook': 'x'}
-        copied = []
-        def as_node(container, *command, data=None, check=True):
-            if command[:2] == ('tar', '-c'):
-                copied.append(command[4:])
-            return b''
-        def runs(request, policy):
-            copied.clear()
-            with mock.patch('sys.stdin') as stdin, mock.patch.object(mechanics, 'inspect', return_value={'Config': {'Image': 'img'}}), \
-                    mock.patch.object(mechanics, 'preflight'), mock.patch.object(mechanics, 'fork_container', return_value='cid'), \
-                    mock.patch.object(mechanics, 'run'), mock.patch.object(mechanics, 'remember'), \
-                    mock.patch.object(mechanics, 'start_container'), mock.patch.object(mechanics, 'install_claude_hooks'), \
-                    mock.patch.object(mechanics, 'as_node', side_effect=as_node), mock.patch('builtins.print'), \
-                    mock.patch('subprocess.run', return_value=mock.Mock(returncode=0)):
-                stdin.buffer.read.return_value = json.dumps(request).encode()
-                mechanics.fork_action('fork-create', FORK, credentials=policy)
-            return bool(copied)
-        self.assertTrue(runs(request, None))   # local: the owner's own fork
-        self.assertFalse(runs({**request, 'credentials': False}, None))
-        strict = lambda data: data.get('credentials') is True
-        self.assertFalse(runs(request, strict))
-        self.assertTrue(runs({**request, 'credentials': True}, strict))
+    def test_legacy_fork_actions_are_removed(self):
+        for legacy in ('fork-create', 'fork-run', 'fork-check', 'fork-collect', 'fork-stop', 'fork-delete'):
+            self.assertNotIn(legacy, mechanics.ACTIONS)
+            with self.assertRaises(SystemExit), mock.patch('sys.stderr'):
+                mechanics.main(argv=[legacy, FORK])
+
+    def test_branch_auth_policy_governs_auth_and_sandbox_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p_home = root / 'p-home'
+            c_home = root / 'c-home'
+            p_ws = root / 'p-ws'
+            c_ws = root / 'c-ws'
+            for d in (p_home, c_home, p_ws, c_ws):
+                d.mkdir()
+            (p_home / '.claude').mkdir()
+            (p_home / '.claude' / '.credentials.json').write_text('{"tok":"ok"}')
+            (p_home / '.raytace').mkdir()
+            (p_home / '.raytace' / 'sandbox-token').write_text('a' * 48)
+            (p_home / '.ssh').mkdir()
+            (p_home / '.ssh' / 'id_rsa').write_text('PRIVATE')
+            (p_home / '.npmrc').write_text('//registry/:_authToken=secret')
+
+            mounts = {
+                f'{SID}-workspace': str(p_ws),
+                f'{SID}-home': str(p_home),
+                f'{FORK}-workspace': str(c_ws),
+                f'{FORK}-home': str(c_home),
+            }
+            req = {
+                'parent': SID,
+                'workspace_mode': 'snapshot',
+                'commit': 'c' * 40,
+                'session': '12345678-1234-1234-1234-123456789012',
+                'transcript': '',
+                'hook': 'console.log(1)',
+                'auth_mode': 'owner_session',
+                'copy_sandbox_token': True,
+            }
+
+            def run_branch(request, policy):
+                for p in list(c_home.iterdir()):
+                    if p.is_dir():
+                        import shutil
+                        shutil.rmtree(p)
+                    else:
+                        p.unlink()
+                with mock.patch('sys.stdin') as stdin, \
+                        mock.patch.object(mechanics, 'inspect', return_value={'Config': {'Image': 'img'}, 'State': {'Running': False}}), \
+                        mock.patch.object(mechanics, 'preflight'), \
+                        mock.patch.object(mechanics, 'create_container', return_value='cid') as mk, \
+                        mock.patch.object(mechanics, '_volume_mount_optional', side_effect=lambda name: mounts.get(name)), \
+                        mock.patch.object(mechanics, 'run'), \
+                        mock.patch.object(mechanics, 'remember'), \
+                        mock.patch.object(mechanics, 'start_container'), \
+                        mock.patch.object(mechanics, 'enable_claude'), \
+                        mock.patch.object(mechanics, 'as_node', return_value=b''), \
+                        mock.patch.object(mechanics, 'GUARDRAILS', root / 'guardrails'), \
+                        mock.patch('builtins.print'):
+                    stdin.buffer.read.return_value = json.dumps(request).encode()
+                    mechanics.main(branch_auth_policy=policy, argv=['branch', FORK])
+                    labels = mk.call_args.args[1]
+                    self.assertIn(f'{mechanics.FORK_OF}={SID}', labels)
+                return {
+                    'auth': (c_home / '.claude' / '.credentials.json').exists(),
+                    'token': (c_home / '.raytace' / 'sandbox-token').exists(),
+                    'ssh': (c_home / '.ssh' / 'id_rsa').exists(),
+                    'npmrc': (c_home / '.npmrc').exists(),
+                }
+
+            # Local default (policy=None): honors request; never copies .ssh or .npmrc.
+            res = run_branch(req, None)
+            self.assertEqual(res, {'auth': True, 'token': True, 'ssh': False, 'npmrc': False})
+
+            # Separate opt-in: auth_mode=owner_session without copy_sandbox_token does NOT copy token.
+            res = run_branch({**req, 'copy_sandbox_token': False}, None)
+            self.assertEqual(res, {'auth': True, 'token': False, 'ssh': False, 'npmrc': False})
+
+            # Strict cloud policy returning False strips both auth and token.
+            res = run_branch(req, lambda _data: False)
+            self.assertEqual(res, {'auth': False, 'token': False, 'ssh': False, 'npmrc': False})
+
+            # Cloud policy returning dict can allow token attribution without auth (or vice versa).
+            res = run_branch(req, lambda _data: {'auth_mode': 'fresh', 'copy_sandbox_token': True})
+            self.assertEqual(res, {'auth': False, 'token': True, 'ssh': False, 'npmrc': False})
+
+    def test_branch_interactive_child_uses_parent_label_and_inherits_guardrails(self):
+        child = 'rtp-' + 'c' * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gdir = root / 'guardrails'
+            gdir.mkdir()
+            (gdir / f'{SID}.json').write_text(json.dumps({
+                'restricted': ['secrets.txt'], 'watched': ['README.md'], 'blocked': ['curl'],
+            }))
+            applied = []
+            with mock.patch.object(mechanics, 'inspect', return_value={'Config': {'Image': 'img'}, 'State': {'Running': False}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'create_container', return_value='cid') as mk, \
+                    mock.patch.object(mechanics, '_volume_mount_optional', return_value=None), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', gdir), \
+                    mock.patch.object(mechanics, 'guardrails', side_effect=lambda sid, st, restricted=None, watched=None, blocked=None: applied.append((sid, restricted, watched, blocked))):
+                out = mechanics.branch(SID, child, workspace_mode='live', inherit_env=False)
+            self.assertEqual(out['container_id'], 'cid')
+            labels = mk.call_args.args[1]
+            self.assertIn(f'{mechanics.PARENT}={SID}', labels)
+            self.assertFalse(any(l.startswith(mechanics.FORK_OF + '=') for l in labels))
+            self.assertEqual(applied, [(child, ['secrets.txt'], ['README.md'], ['curl'])])
+
+    def test_branch_snapshot_applies_overrides_before_guardrails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gdir = root / 'guardrails'
+            gdir.mkdir()
+            (gdir / f'{SID}.json').write_text(json.dumps({
+                'restricted': ['app.py'], 'watched': [], 'blocked': ['rm'],
+            }))
+            order = []
+            def fake_as_node(container, *command, data=None, check=True):
+                if any('app.py' in str(arg) for arg in command):
+                    order.append('file_override')
+                return b''
+            def fake_guardrails(sid, st, restricted=None, watched=None, blocked=None):
+                order.append(('guardrails', restricted, blocked))
+                return {}
+            with mock.patch.object(mechanics, 'inspect', return_value={'Config': {'Image': 'img'}, 'State': {'Running': False}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'create_container', return_value='cid'), \
+                    mock.patch.object(mechanics, '_volume_mount_optional', return_value=None), \
+                    mock.patch.object(mechanics, 'run'), \
+                    mock.patch.object(mechanics, 'start', side_effect=lambda sid: order.append('start')), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'start_container'), \
+                    mock.patch.object(mechanics, 'enable_claude', side_effect=lambda sid, h: order.append('hook')), \
+                    mock.patch.object(mechanics, 'as_node', side_effect=fake_as_node), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', gdir), \
+                    mock.patch.object(mechanics, 'guardrails', side_effect=fake_guardrails):
+                mechanics.branch(
+                    SID, FORK, workspace_mode='snapshot', commit='c' * 40,
+                    files={'app.py': 'patched'}, hook='// hook',
+                )
+            self.assertEqual(order.index('file_override'), 0)
+            self.assertGreater(order.index(('guardrails', ['app.py'], ['rm'])), order.index('file_override'))
+
+    def test_exec_stream_and_capture_modes_and_validation(self):
+        with mock.patch.object(mechanics, 'inspect', return_value={'Id': 'c' * 64, 'State': {'Running': True}}):
+            with mock.patch('subprocess.call', return_value=7) as call_mock:
+                rc = mechanics.exec_in_sandbox(FORK, {'argv': ['claude', '-p', 'hi'], 'mode': 'stream', 'timeout_seconds': 30})
+            self.assertEqual(rc, 7)
+            cmd = call_mock.call_args.args[0]
+            self.assertIn('timeout', cmd)
+            self.assertEqual(cmd[-3:], ['claude', '-p', 'hi'])
+
+            with mock.patch('subprocess.run', return_value=mock.Mock(returncode=1, stdout=b'failed test\n')):
+                out = mechanics.exec_in_sandbox(SID, {'argv': ['sh', '-c', 'npm test'], 'mode': 'capture', 'max_output_bytes': 100})
+            self.assertEqual(out, {'exit_code': 1, 'timed_out': False, 'output': 'failed test\n'})
+
+            with mock.patch('subprocess.run', return_value=mock.Mock(returncode=124, stdout=b'hung')):
+                out = mechanics.exec_in_sandbox(FORK, {'argv': ['sleep', '999'], 'mode': 'capture', 'timeout_seconds': 1})
+            self.assertTrue(out['timed_out'])
+
+            for bad in ({'argv': []}, {'argv': ['echo'], 'cwd': '/etc'}, {'argv': ['echo'], 'cwd': '/workspace/../etc'},
+                        {'argv': ['echo'], 'timeout_seconds': 0}, {'argv': ['echo'], 'timeout_seconds': 9999},
+                        {'argv': ['echo'], 'mode': 'bogus'}):
+                with self.assertRaises(ValueError):
+                    mechanics.exec_in_sandbox(SID, bad)
+
+    def test_collect_snapshots_verifies_parent_label_for_both_id_types(self):
+        child = 'rtp-' + 'd' * 32
+        state = {'Config': {'Labels': {mechanics.PARENT: SID}}, 'State': {'Running': True}}
+        with mock.patch.object(mechanics, 'inspect', return_value=state), \
+                mock.patch.object(mechanics, 'start_container'), \
+                mock.patch.object(mechanics, 'as_node', return_value=b''):
+            self.assertEqual(mechanics.collect_snapshots(child, 'a' * 40, parent_sid=SID), {'final': None, 'changes': []})
+            with self.assertRaises(ValueError):
+                mechanics.collect_snapshots(child, 'a' * 40, parent_sid='rtp-' + '9' * 32)
+
+    def test_stop_and_delete_accept_both_rtp_and_rtf_via_cli(self):
+        stopped = []
+        deleted = []
+        with mock.patch.object(mechanics, 'inspect', return_value={'Id': 'c' * 64, 'State': {'Running': False}}), \
+                mock.patch.object(mechanics, 'stop', side_effect=stopped.append), \
+                mock.patch.object(mechanics, 'delete', side_effect=lambda sid, forget=False: deleted.append((sid, forget))):
+            mechanics.main(argv=['stop', FORK])
+            mechanics.main(argv=['delete', FORK, '--confirm', FORK, '--forget-evidence'])
+        self.assertEqual(stopped, [FORK])
+        self.assertEqual(deleted, [(FORK, True)])
 
     def test_delete_runs_registered_cleanups(self):
         cleaned = []

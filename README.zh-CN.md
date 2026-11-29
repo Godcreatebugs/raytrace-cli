@@ -173,7 +173,7 @@ Chain of thought 里的概率、命令的严重程度，以及每条命令的直
 
 ## 云沙箱
 
-云沙箱是同一份项目隔离副本，跑在 RayTrace 的服务器上。会话记在你的组织名下，在 **[app.raytracer.si](https://app.raytracer.si)** 查看。目前还是 preview。
+云沙箱是同一份项目隔离副本，跑在 RayTrace 的服务器上。会话记在你的组织名下，在 **[app.raytracer.si](https://app.raytracer.si)** 查看。
 
 ```sh
 npm install -g @raytrace-cli/cli
@@ -188,9 +188,15 @@ raytrace connect <sandbox-id> --claude # 进到沙箱终端，里面已经在跑
 
 上传的是 Git 会跟踪的文件（包括它还没 ignore 的新文件），**不含** `.git`、`node_modules` 这类依赖、构建产物、`.env*` 文件、私钥和常见的凭证文件。上传之前，看一眼别的文件里有没有藏着密钥。
 
+RayTrace 云端的团队与工作流能力：
+
+- **Master 沙箱（`raytrace master`）：** 组织管理员可以把可复用的工具链预装到 `/opt/env`（`raytrace master create <name>` → `raytrace master publish <name>`），并随时回滚版本（`raytrace master rollback <name> <version>`）。团队成员通过写时复制在 `<1s` 内启动预装好环境的沙箱：`raytrace sandbox create --from-master <name>`（也可带 `--empty` 无需本地 Git 仓库）。
+- **加密 Env Profiles（`raytrace env-profile`）：** 组织级密钥使用 AES-256-GCM 静态加密，仅在命令/终端执行时注入（从不落入容器镜像或 `docker inspect`），并自动从录制的 trace 与命令输出中脱敏（`[REDACTED:env:<KEY>]`）。
+- **子沙箱（`raytrace sandbox create --from <parent-id>`）：** 通过写时复制从任意父沙箱（云端或 `--local`）派生隔离的子沙箱，使用 `--inherit <scopes>` 精确指定继承范围（`workspace`、`env`、`secrets`、`auth` 或 `none`），云端支持逐级收紧的 `--inherit-git none|read|write`。父沙箱的文件防护规则和禁用命令会自动延续。
+
 想让沙箱里的 agent 拉取并推送你的 GitHub 仓库（只能推到它自己的 `raytrace/...` 分支，沙箱里没有 GitHub key），用 `raytrace sandbox create --connect`。组织管理员要先把 GitHub 接上一次。见 [连接 GitHub](docs/cloud.md#connect-github)。
 
-限额、beta 邀请，以及销毁一个云沙箱之后会怎样，见 [docs/cloud.md](docs/cloud.md)。
+限额、Master 沙箱、Env Profiles，以及销毁云沙箱之后的处理方式，见 [docs/cloud.md](docs/cloud.md)。
 
 ---
 
@@ -202,7 +208,7 @@ raytrace connect <sandbox-id> --claude # 进到沙箱终端，里面已经在跑
 
 ## 参与贡献
 
-项目是 MIT 许可，目前还比较早期。现在最需要帮忙的是这几处：
+项目是 MIT 许可。现在最需要帮忙的是这几处：
 
 - Windows 还是实验性的（目前还不会在 Windows 上下载 Lima）
 - Codex 的 prompt 还不会出现在 Prompts 页（命令、文件和网络证据已经有了）
@@ -238,7 +244,6 @@ raytrace key openrouter
 
 - **Windows** 仍是实验性支持；RayTrace 不会在那里下载 Lima。
 - 在本地沙箱里，**Codex** 的 prompt 还到不了 Prompts 页。命令、文件改动和网络连接已经会记下来。
-- **云沙箱**目前是 preview。
 
 ## 隐私
 

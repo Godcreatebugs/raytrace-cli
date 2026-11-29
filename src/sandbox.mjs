@@ -23,6 +23,55 @@ import { AGENTS } from './agents.mjs';
 import { ACCOUNT_URL, connectScript, githubRepo, localRepo, pushPrefix } from './github.mjs';
 
 const say = (line = '') => console.log(line);
+
+export class UsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.exitCode = 2;
+  }
+}
+
+const VALID_INHERIT_SCOPES = new Set(['workspace', 'env', 'secrets', 'auth', 'none']);
+
+/** Parses exact-set `--inherit <scopes>` semantics for `raytrace sandbox create --from <parent>`.
+ * - Omitted: defaults to `workspace,env` (or `env` only with `--empty`).
+ * - Provided: exact set (replaces defaults).
+ * - Rejects `--empty` + `workspace`, `none` + any other scope, unknown scopes, and `secrets` on `--local` with exit code 2. */
+export function parseInheritScopes({ inherit, empty = false, local: isLocalMode = false } = {}) {
+  if (inherit === undefined || inherit === null) {
+    return { workspace: !empty, env: true, secrets: false, auth: false };
+  }
+  const raw = Array.isArray(inherit) ? inherit.join(',') : String(inherit);
+  const parts = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) {
+    throw new UsageError('--inherit requires at least one scope: workspace, env, secrets, auth, or none.');
+  }
+  const seen = new Set();
+  for (const scope of parts) {
+    if (!VALID_INHERIT_SCOPES.has(scope)) {
+      throw new UsageError(`Unknown --inherit scope "${scope}". Choose from: workspace, env, secrets, auth, none.`);
+    }
+    seen.add(scope);
+  }
+  if (seen.has('none') && seen.size > 1) {
+    throw new UsageError('--inherit none cannot be combined with any other scope.');
+  }
+  if (empty && seen.has('workspace')) {
+    throw new UsageError('--empty cannot be combined with --inherit workspace.');
+  }
+  if (isLocalMode && seen.has('secrets')) {
+    throw new UsageError('Env profiles (secrets) apply to cloud sandboxes only; omit secrets when using --local.');
+  }
+  if (seen.has('none')) {
+    return { workspace: false, env: false, secrets: false, auth: false };
+  }
+  return {
+    workspace: seen.has('workspace'),
+    env: seen.has('env'),
+    secrets: seen.has('secrets'),
+    auth: seen.has('auth'),
+  };
+}
 // What one project upload may be. RayTrace's API holds the dashboard's folder
 // upload to the same numbers and checks them again; saying so here saves the upload.
 const MIB = 1024 * 1024;
@@ -272,12 +321,50 @@ function hereFor(repo) {
   return here.repo && here.repo.toLowerCase() === repo.toLowerCase() ? { commit: here.commit, ref: here.ref } : {};
 }
 
+/** Extracts the `owner/name` string from either a bare string or `{ repo, mode }` object. */
+export function repoNameOf(entry) {
+  if (typeof entry === 'string') return entry;
+  if (entry && typeof entry === 'object' && typeof entry.repo === 'string') return entry.repo;
+  return '';
+}
+
+/** Normalizes an attached repo entry into `{ repo, mode }`. */
+function normalizeRepoEntry(entry) {
+  if (typeof entry === 'string') return { repo: entry, mode: 'write' };
+  return { repo: entry.repo, mode: entry.mode === 'read' ? 'read' : 'write' };
+}
+
+/** Parses `owner/name`, `owner/name:read`, `owner/name:write`, or a GitHub URL. */
+export function parseRepoSpec(spec) {
+  const raw = String(spec ?? '').trim();
+  const modeMatch = raw.match(/^(.*):(read|write)$/i);
+  if (modeMatch) {
+    const repo = githubRepo(modeMatch[1]);
+    if (repo) return { repo, mode: modeMatch[2].toLowerCase() };
+  }
+  const repo = githubRepo(raw);
+  if (!repo) throw new Error(`Not a GitHub repository: ${spec} (use owner/name or owner/name:read)`);
+  return { repo, mode: 'write' };
+}
+
+/** Emits bare strings when all repos are write (back-compat), or `{ repo, mode }` objects when any is read-only. */
+function serializeRepos(entries) {
+  const hasRead = entries.some((e) => e.mode === 'read');
+  return hasRead ? entries.map(({ repo, mode }) => ({ repo, mode })) : entries.map(({ repo }) => repo);
+}
+
 /** Attaches `repo` to a cloud sandbox (keeping what is attached), then makes its /workspace a clone of it.
  * Says what was done: "/workspace ... is a clone of ... on branch ...", or why it was left as it was. */
-export async function connectRepo(id, repo, { ref, commit } = {}) {
+export async function connectRepo(id, repoSpec, { ref, commit } = {}) {
+  const { repo, mode } = typeof repoSpec === 'string' ? parseRepoSpec(repoSpec) : normalizeRepoEntry(repoSpec);
   const script = connectScript({ repo, sandboxId: id, ref, commit });
-  const attached = await attachedRepos(id);
-  if (!attached.some((other) => other.toLowerCase() === repo.toLowerCase())) await setRepos(id, [...attached, repo]);
+  const attached = (await attachedRepos(id)).map(normalizeRepoEntry).filter((e) => e.repo);
+  const existing = attached.find((other) => other.repo.toLowerCase() === repo.toLowerCase());
+  if (!existing) {
+    await setRepos(id, serializeRepos([...attached, { repo, mode }]));
+  } else if (existing.mode !== mode) {
+    await setRepos(id, serializeRepos(attached.map((e) => (e.repo.toLowerCase() === repo.toLowerCase() ? { repo, mode } : e))));
+  }
   const job = await runInSandbox(id, script);
   if (job.exit_code !== 0) throw new Error(String(job.stderr || job.stdout || `the setup command ended ${job.state}`).trim());
   const branch = String(job.stdout ?? '').match(/on branch (\S+)\./)?.[1];
@@ -287,23 +374,33 @@ export async function connectRepo(id, repo, { ref, commit } = {}) {
 
 const pushRule = (id) => `Agents in it push only to ${pushPrefix(id)}<branch>; any other branch, main included, is refused.`;
 
-/** `raytrace sandbox repos [id] [--add owner/name ...] [--remove owner/name ...] [--connect]` */
+/** `raytrace sandbox repos [id] [--add owner/name[:read|write] ...] [--remove owner/name ...] [--connect]` */
 export async function repos(id, flags = {}) {
   if (flags.local || (id && local.isLocal(id))) throw new Error('GitHub repositories attach to cloud sandboxes only.');
-  const names = (given = []) => given.map((repo) => githubRepo(repo) ?? (() => { throw new Error(`Not a GitHub repository: ${repo} (use owner/name)`); })());
-  const add = names(flags.add), remove = names(flags.remove);
+  const add = (flags.add || []).map(parseRepoSpec);
+  const remove = (flags.remove || []).map((raw) => {
+    const parsed = parseRepoSpec(raw);
+    return parsed.repo;
+  });
   if (flags.connect && (add.length !== 1 || remove.length)) {
     throw new Error('--connect makes /workspace a clone of one repository: give it exactly one --add owner/name.');
   }
   const targetId = await pickId(id);
   let list;
   if (flags.connect) {
-    say(await connectRepo(targetId, add[0], hereFor(add[0])));
+    say(await connectRepo(targetId, add[0], hereFor(add[0].repo)));
     list = await attachedRepos(targetId);
   } else if (add.length || remove.length) {
-    const same = (a) => (b) => a.toLowerCase() === b.toLowerCase();
-    const current = await attachedRepos(targetId);
-    list = await setRepos(targetId, [...current.filter((repo) => !remove.some(same(repo))), ...add.filter((repo) => !current.some(same(repo)))]);
+    const removeSet = new Set(remove.map((r) => r.toLowerCase()));
+    const merged = (await attachedRepos(targetId))
+      .map(normalizeRepoEntry)
+      .filter((entry) => entry.repo && !removeSet.has(entry.repo.toLowerCase()));
+    for (const entry of add) {
+      const idx = merged.findIndex((existing) => existing.repo.toLowerCase() === entry.repo.toLowerCase());
+      if (idx >= 0) merged[idx] = { repo: merged[idx].repo, mode: entry.mode };
+      else merged.push(entry);
+    }
+    list = await setRepos(targetId, serializeRepos(merged));
   } else {
     list = await attachedRepos(targetId);
   }
@@ -312,52 +409,71 @@ export async function repos(id, flags = {}) {
     return;
   }
   say(`GitHub repositories ${targetId} may open:`);
-  for (const repo of list) {
-    if (typeof repo === 'string') say(`  ${repo}`);
-    else if (repo && typeof repo === 'object') say(`  ${repo.repo}${repo.mode === 'read' ? '  (read-only)' : ''}`);
+  for (const entry of list) {
+    if (typeof entry === 'string') say(`  ${entry}`);
+    else if (entry && typeof entry === 'object') say(`  ${entry.repo}${entry.mode === 'read' ? '  (read-only)' : ''}`);
   }
   say(pushRule(targetId));
 }
 
 const GIT_INHERIT_MODES = ['none', 'read', 'write'];
 
-/** `raytrace sandbox branch <parent-id> --name <name> [--size small|medium|large] [--no-inherit-workspace] [--inherit-git none|read|write] [--inherit-env-profile] [--env-profile <name>]` */
-export async function branch(parentId, flags = {}) {
-  if (flags.local || (parentId && local.isLocal(parentId))) {
-    throw new Error('Parent -> Child sandbox branching requires a hosted RayTrace account and applies to cloud sandboxes only; omit --local.');
+async function createFromParent(parentRef, flags = {}) {
+  const isLocalBranch = Boolean(flags.local || local.isLocal(parentRef));
+  const scopes = parseInheritScopes({ inherit: flags.inherit, empty: Boolean(flags.empty), local: isLocalBranch });
+  if (isLocalBranch) {
+    if (flags['inherit-git'] && String(flags['inherit-git']).trim().toLowerCase() !== 'none') {
+      throw new UsageError('--inherit-git applies to cloud sandboxes only.');
+    }
+    if (flags['env-profile']) {
+      throw new UsageError('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --env-profile with --local.');
+    }
+    if (flags.size) {
+      throw new UsageError('--size applies to cloud sandboxes only.');
+    }
+    await local.preflight(flags, { confirm, interactive });
+    return local.branch(parentRef, {
+      name: flags.name || null,
+      inheritWorkspace: scopes.workspace,
+      inheritEnv: scopes.env,
+      inheritAuth: scopes.auth,
+      parentTurnId: flags['parent-turn'] || null,
+    });
   }
-  const targetId = await pickId(parentId);
+  const targetId = checkId(parentRef);
   const requestedSize = validateSize(flags.size);
   const gitMode = String(flags['inherit-git'] ?? 'none').trim().toLowerCase();
   if (!GIT_INHERIT_MODES.includes(gitMode)) {
-    throw new Error(`Invalid --inherit-git "${flags['inherit-git']}". Choose one of: ${GIT_INHERIT_MODES.join(', ')}.`);
+    throw new UsageError(`Invalid --inherit-git "${flags['inherit-git']}". Choose one of: ${GIT_INHERIT_MODES.join(', ')}.`);
   }
-  const inheritWorkspace = flags['no-inherit-workspace'] ? false : true;
-  const inheritEnvProfile = Boolean(flags['inherit-env-profile']);
   const body = {
     ...(flags.name ? { name: flags.name } : {}),
     ...(requestedSize ? { size: requestedSize } : {}),
-    inherit_workspace: inheritWorkspace,
+    inherit_workspace: scopes.workspace,
+    inherit_env: scopes.env,
+    inherit_env_profile: scopes.secrets,
+    inherit_auth: scopes.auth,
     inherit_git: gitMode,
-    inherit_env_profile: inheritEnvProfile,
     ...(flags['env-profile'] ? { env_profile: flags['env-profile'] } : {}),
     ...(flags['parent-turn'] ? { parent_turn_id: flags['parent-turn'] } : {}),
   };
-  say(`Branching sandbox from ${targetId}...`);
+  say(`Creating child sandbox from ${targetId}...`);
   let child;
   try {
     child = await call('POST', `/v1/sandboxes/${targetId}/branch`, { body: JSON.stringify(body), headers: JSON_HEADERS });
   } catch (error) {
     throw formatActionError(error);
   }
-  say(`\nBranched sandbox ${child.id} (${child.name || 'child'}) from ${targetId}.`);
+  say(`\nChild sandbox ${child.id} (${child.name || 'child'}) created from ${targetId}.`);
   const details = [];
-  if (inheritWorkspace) details.push('workspace cloned');
-  else details.push('empty workspace');
+  details.push(scopes.workspace ? 'workspace cloned' : 'empty workspace');
   if (child.master_name) details.push(`master: ${child.master_name}${child.master_version ? ` v${child.master_version}` : ''}`);
+  else if (child.has_env) details.push('/opt/env cloned');
   if (gitMode !== 'none') details.push(`git: ${gitMode}`);
   if (child.env_profile_name) details.push(`env profile: ${child.env_profile_name}`);
-  say(`  ${details.join(' · ')} · fresh /home/node (no parent credentials copied)`);
+  details.push(scopes.auth ? 'Claude/Codex login copied (allowlisted files only)' : 'fresh /home/node');
+  say(`  ${details.join(' · ')}`);
+  if (child.parent_turn_id) say(`  parent turn: ${child.parent_turn_id}`);
   say(`  Connect: raytrace connect ${child.id}`);
   return child;
 }
@@ -395,9 +511,14 @@ export async function envProfile(id, profileRef, flags = {}) {
 }
 
 export async function create(flags) {
-  if (flags.master) {
-    const masterMod = await import('./master.mjs');
-    return masterMod.createMaster(flags);
+  if (flags.from && flags['from-master']) {
+    throw new UsageError('Pick one: --from <parent-id> or --from-master <master>.');
+  }
+  if (!flags.from && (flags.inherit !== undefined || flags['inherit-git'] !== undefined || flags['parent-turn'] !== undefined)) {
+    throw new UsageError('--inherit, --inherit-git, and --parent-turn require --from <parent-id>.');
+  }
+  if (flags.from) {
+    return createFromParent(flags.from, flags);
   }
   const masterRef = flags['from-master'] || null;
   if (flags.repo && !flags.connect) throw new Error('--repo names the GitHub repository to connect to: use it with --connect.');
@@ -501,8 +622,9 @@ export async function list(flags = {}) {
     const size = box.size ? `  ${String(box.size).padEnd(6)}` : '';
     const masterTag = box.master_name ? `  master:${box.master_name}${box.master_version ? `@v${box.master_version}` : ''}` : '';
     const envTag = box.env_profile_name ? `  env:${box.env_profile_name}` : '';
+    const parentTag = box.parent_sandbox_id ? `  from:${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
     const beta = box.beta ? `  Beta${betaEnds(box) ? ` (until ${formatCreditDeadline(betaEnds(box))})` : ''}` : '';
-    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${masterTag}${envTag}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
+    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${parentTag}${masterTag}${envTag}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
   }
 }
 

@@ -7,7 +7,7 @@ import { DeleteButton } from './motion/controls';
 // sandbox's history is the prompts whose session ran in it, with how many of
 // their commands the sandbox itself saw run. Destroyed sandboxes stay: their
 // evidence outlives them.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type SyntheticEvent } from 'react';
 import { api } from './api';
 import { ArrowRight, ScanSearch, Server } from 'lucide-react';
 import { NewSandbox } from './new-sandbox';
@@ -30,6 +30,11 @@ type Sandbox = {
   skipped_count: number;
   /** The initial scan's totals, when the project was scanned as it was uploaded. */
   scan?: { files?: number; by_level?: Record<string, number> } | null;
+  has_env?: boolean;
+  parent_sandbox_id?: string | null;
+  parent_sandbox_name?: string | null;
+  parent_turn_id?: string | null;
+  branched_at?: number | string | null;
 };
 
 const firstLine = (text: string) => text.split('\n').find((line) => line.trim())?.trim() ?? '(empty prompt)';
@@ -63,9 +68,57 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
   const [error, setError] = useState<string | null>(null);
   const [destroying, setDestroying] = useState('');
   const [destroyError, setDestroyError] = useState('');
-  // Bumped to list again at once, after a sandbox is created here.
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [branchTarget, setBranchTarget] = useState<Sandbox | null>(null);
+  const [branchName, setBranchName] = useState('');
+  const [branchWorkspace, setBranchWorkspace] = useState(true);
+  const [branchOptEnv, setBranchOptEnv] = useState(true);
+  const [branchAuth, setBranchAuth] = useState(false);
+  const [branchBusy, setBranchBusy] = useState(false);
+  const [branchError, setBranchError] = useState('');
+  // Bumped to list again at once, after a sandbox is created or branched here.
   const [listed, setListed] = useState(0);
   const canCreate = Boolean(api().createSandbox);
+  const canBranch = Boolean(api().branchSandbox);
+
+  const openBranchModal = (box: Sandbox) => {
+    setBranchTarget(box);
+    setBranchName(`${box.name || 'sandbox'}-branch`.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 64));
+    setBranchWorkspace(true);
+    setBranchOptEnv(Boolean(box.has_env));
+    setBranchAuth(false);
+    setBranchError('');
+  };
+
+  const submitBranch = async (event: SyntheticEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const fn = api().branchSandbox;
+    if (!branchTarget || !fn) return;
+    setBranchBusy(true);
+    setBranchError('');
+    try {
+      const response = await fn(branchTarget.id, {
+        name: branchName.trim(),
+        inherit_workspace: branchWorkspace,
+        ...(branchTarget.has_env ? { inherit_env: branchOptEnv } : {}),
+        inherit_auth: branchAuth,
+      });
+      const data = await response.json().catch(() => ({})) as { id?: string; name?: string; error?: string };
+      if (!response.ok || !data.id) throw new Error(data.error || `Branch failed (HTTP ${response.status})`);
+      setBranchTarget(null);
+      setActionMsg(
+        branchAuth
+          ? `Branched child sandbox “${data.name || branchName.trim()}” (${data.id}) with your Claude/Codex login.`
+          : `Branched child sandbox “${data.name || branchName.trim()}” (${data.id}) with a fresh /home/node.`,
+      );
+      setListed((count) => count + 1);
+      onSelect(data.id);
+    } catch (problem) {
+      setBranchError(problem instanceof Error ? problem.message : 'Branch failed');
+    } finally {
+      setBranchBusy(false);
+    }
+  };
 
   useEffect(() => {
     let closed = false; let timer: ReturnType<typeof setTimeout>;
@@ -85,6 +138,11 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
   for (const trace of traces) {
     if (!trace.sandboxId || trace.forkId) continue;
     history.set(trace.sandboxId, [...(history.get(trace.sandboxId) ?? []), trace]);
+  }
+  const childrenByParent = new Map<string, Sandbox[]>();
+  for (const box of boxes ?? []) {
+    if (!box.parent_sandbox_id || box.status === 'deleted') continue;
+    childrenByParent.set(box.parent_sandbox_id, [...(childrenByParent.get(box.parent_sandbox_id) ?? []), box]);
   }
   // The connected VM first, then by name; inside a VM, live sandboxes first, newest first.
   const hosts = [...new Set((boxes ?? []).map((box) => box.host))].sort((a, b) => {
@@ -114,6 +172,7 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
     {canCreate && <NewSandbox onCreated={(id) => { setListed((count) => count + 1); (onOpenScan ?? onSelect)(id); }} />}
     {error && <p className="rt-empty">{error}</p>}
     {destroyError && <p className="rt-empty">{destroyError}</p>}
+    {actionMsg && <p className="rt-problem" style={{ marginBottom: '12px' }}>{actionMsg}</p>}
     {!error && boxes === null && <LoadingState label="Loading your sandboxes…" />}
     {!error && boxes?.length === 0 && <p className="rt-empty">No sandboxes yet. {canCreate ? 'Drop a project folder above, or from' : 'From'} a Git repository: <code>raytrace sandbox create</code></p>}
     {hosts.map((host) => {
@@ -135,13 +194,37 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
             return <li key={box.id} className={open ? 'rt-prompt open' : 'rt-prompt'}>
               <button type="button" className="rt-prompt-row" aria-expanded={open} onClick={() => onSelect(open ? '' : box.id)}>
                 <time>{when(box.created)}</time>
-                <strong><span className={`rt-state s-${shown.tone}`}>{shown.label}</span>{box.name}</strong>
+                <strong>
+                  <span className={`rt-state s-${shown.tone}`}>{shown.label}</span>
+                  {box.parent_sandbox_id && <span className="rt-state s-stopped">from {box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 10)}</span>}
+                  {box.name}
+                </strong>
                 <small>{prompts.length} prompt{prompts.length === 1 ? '' : 's'} · {box.id.slice(0, 12)}…</small>
               </button>
               {open && <div className="rt-prompt-detail">
                 <dl className="rt-facts">
                   <dt>Sandbox</dt><dd><code>{box.id}</code></dd>
                   <dt>Runs on</dt><dd>{label.title} <span className="rt-muted">({label.detail})</span></dd>
+                  {box.parent_sandbox_id && <>
+                    <dt>Branched from</dt>
+                    <dd>
+                      <button type="button" className="link-button" onClick={() => onSelect(box.parent_sandbox_id!)}>
+                        {box.parent_sandbox_name || box.parent_sandbox_id}
+                      </button>
+                      {box.branched_at ? <span className="rt-muted"> · {when(box.branched_at)}</span> : null}
+                      {box.parent_turn_id && <> · <button type="button" className="link-button" onClick={() => onOpenTrace(box.parent_turn_id!)}>Open parent trace</button></>}
+                    </dd>
+                  </>}
+                  {(childrenByParent.get(box.id)?.length ?? 0) > 0 && <>
+                    <dt>Branches</dt>
+                    <dd style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      {(childrenByParent.get(box.id) ?? []).map((child) => (
+                        <button key={child.id} type="button" className="link-button" onClick={() => onSelect(child.id)}>
+                          {child.name || child.id.slice(0, 12)} ({state(child).label})
+                        </button>
+                      ))}
+                    </dd>
+                  </>}
                   <dt>State</dt><dd>{shown.label}{!box.on_host && box.status !== 'deleted' ? <span className="rt-muted"> — the manager is connected to another VM; last recorded: {box.status}</span> : null}</dd>
                   <dt>Created</dt><dd>{when(box.created)}{box.deleted ? <span className="rt-muted"> · destroyed {when(box.deleted)}</span> : null}</dd>
                   {box.host !== 'lima' && <><dt>Uploaded</dt><dd>{mib(box.imported_bytes)}{box.skipped_count ? <span className="rt-muted"> · {box.skipped_count} file{box.skipped_count === 1 ? '' : 's'} left out</span> : null}</dd></>}
@@ -149,6 +232,11 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
                   {onOpenScan && box.scan?.by_level && <><dt>Initial scan</dt><dd>{box.scan.files} files, {(box.scan.by_level['4'] ?? 0) + (box.scan.by_level['5'] ?? 0)} at level 4 or 5{' '}
                     <button type="button" className="link-button" onClick={() => onOpenScan(box.id)}><ScanSearch size={11} /> Open the scan</button></dd></>}
                 </dl>
+                {canBranch && box.status !== 'deleted' && box.on_host && (
+                  <div className="rt-actions" style={{ margin: '10px 0', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <button type="button" className="rt-button" onClick={() => openBranchModal(box)}>Branch sandbox</button>
+                  </div>
+                )}
                 {box.status !== 'deleted' && box.on_host && <div className="rt-shell-line">
                   <code>{shell}</code>
                   <CopyButton text={shell} />
@@ -194,6 +282,38 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
         </ol>
       </div>;
     })}
+    {branchTarget && <dialog open className="rt-dialog" aria-labelledby="rt-branch-title"
+      onCancel={(event) => { event.preventDefault(); if (!branchBusy) setBranchTarget(null); }}>
+      <h2 id="rt-branch-title">Branch from “{branchTarget.name || branchTarget.id}”</h2>
+      <p style={{ fontSize: '13px', opacity: 0.85 }}>
+        Creates an isolated local child sandbox via copy-on-write with a fresh <code>/home/node</code> by default. Choose what to inherit below.
+      </p>
+      <form onSubmit={(e) => void submitBranch(e)} style={{ display: 'grid', gap: '10px', marginTop: '10px' }}>
+        <label style={{ display: 'grid', gap: '4px', fontSize: '12px' }}>
+          Child sandbox name
+          <input value={branchName} maxLength={64} required onChange={(e) => setBranchName(e.target.value)} />
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
+          <input type="checkbox" checked={branchWorkspace} onChange={(e) => setBranchWorkspace(e.target.checked)} />
+          Clone <code>/workspace</code> files &amp; guardrails from parent
+        </label>
+        {branchTarget.has_env && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
+            <input type="checkbox" checked={branchOptEnv} onChange={(e) => setBranchOptEnv(e.target.checked)} />
+            Clone <code>/opt/env</code> environment
+          </label>
+        )}
+        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
+          <input type="checkbox" checked={branchAuth} onChange={(e) => setBranchAuth(e.target.checked)} />
+          Copy my Claude / Codex login (allowlisted auth files only; never <code>.ssh</code> or other home files)
+        </label>
+        {branchError && <p className="rt-problem">{branchError}</p>}
+        <div className="rt-dialog-actions">
+          <button type="button" className="rt-button" disabled={branchBusy} onClick={() => setBranchTarget(null)}>Cancel</button>
+          <button type="submit" className="rt-button primary" disabled={branchBusy || !branchName.trim()}>{branchBusy ? 'Branching…' : 'Create branch'}</button>
+        </div>
+      </form>
+    </dialog>}
     {pendingDestroy && <dialog open className="rt-dialog" aria-labelledby="rt-destroy-title"
       onCancel={(event) => { event.preventDefault(); if (!destroying) setPendingDestroy(null); }}>
         <h2 id="rt-destroy-title">Destroy this sandbox?</h2>

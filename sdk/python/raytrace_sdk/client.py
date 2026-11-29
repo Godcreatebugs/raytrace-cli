@@ -399,14 +399,19 @@ class Sandbox:
         return data
 
     def branch(self, *, name: str | None = None, size: str | None = None,
-               inherit_workspace: bool = True, inherit_git: str = 'none',
-               inherit_env_profile: bool = False, env_profile: str | None = None,
+               inherit_workspace: bool = True, inherit_env: bool | None = None,
+               inherit_git: str = 'none', inherit_env_profile: bool = False,
+               inherit_auth: bool | None = None, env_profile: str | None = None,
                parent_turn_id: str | None = None) -> Sandbox:
         body: dict[str, Any] = {
             'inherit_workspace': inherit_workspace,
             'inherit_git': inherit_git,
             'inherit_env_profile': inherit_env_profile,
         }
+        if inherit_env is not None:
+            body['inherit_env'] = bool(inherit_env)
+        if inherit_auth is not None:
+            body['inherit_auth'] = bool(inherit_auth)
         if name:
             body['name'] = name
         if size:
@@ -539,14 +544,19 @@ class _SandboxesResource:
         return sandbox
 
     def branch(self, parent_id: str, *, name: str | None = None, size: str | None = None,
-               inherit_workspace: bool = True, inherit_git: str = 'none',
-               inherit_env_profile: bool = False, env_profile: str | None = None,
+               inherit_workspace: bool = True, inherit_env: bool | None = None,
+               inherit_git: str = 'none', inherit_env_profile: bool = False,
+               inherit_auth: bool | None = None, env_profile: str | None = None,
                parent_turn_id: str | None = None) -> Sandbox:
         body: dict[str, Any] = {
             'inherit_workspace': inherit_workspace,
             'inherit_git': inherit_git,
             'inherit_env_profile': inherit_env_profile,
         }
+        if inherit_env is not None:
+            body['inherit_env'] = bool(inherit_env)
+        if inherit_auth is not None:
+            body['inherit_auth'] = bool(inherit_auth)
         if name:
             body['name'] = name
         if size:
@@ -659,6 +669,21 @@ class _MastersResource:
         if setup_script is not None:
             body['setup_script'] = setup_script
         _, data = self._t.request('POST', '/v1/masters', body=body)
+        return data
+
+    def update(self, master_id: str, *, description: str | None = None,
+               default_env_profile: str | None = None, setup_script: str | None = None,
+               active_version: int | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if description is not None:
+            body['description'] = description
+        if default_env_profile is not None:
+            body['default_env_profile'] = default_env_profile
+        if setup_script is not None:
+            body['setup_script'] = setup_script
+        if active_version is not None:
+            body['active_version'] = int(active_version)
+        _, data = self._t.request('PUT', f'/v1/masters/{urllib.parse.quote(master_id)}', body=body)
         return data
 
     def publish(self, master_id: str, *, wait: bool = True, poll_interval: float = 1.0) -> dict[str, Any]:

@@ -13,7 +13,7 @@ Raise one when what it covers changes in a way a consumer would notice.
 import json
 from pathlib import Path
 
-CORE_API = 1
+CORE_API = 2
 EVIDENCE_SCHEMA = 1
 
 _HERE = Path(__file__).resolve().parent

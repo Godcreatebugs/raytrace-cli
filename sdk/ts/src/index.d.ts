@@ -36,14 +36,22 @@ export interface SandboxSummary {
   parent_sandbox_name?: string | null;
   parent_turn_id?: string | null;
   branched_at?: number | null;
+  lineage?: {
+    parent_sandbox_id: string;
+    parent_name?: string | null;
+    parent_turn_id?: string | null;
+    branched_at?: number | null;
+  } | null;
 }
 
 export interface BranchSandboxOptions {
   name?: string;
   size?: SandboxSize;
   inheritWorkspace?: boolean;
+  inheritEnv?: boolean;
   inheritGit?: 'none' | 'read' | 'write';
   inheritEnvProfile?: boolean;
+  inheritAuth?: boolean;
   envProfile?: string;
   parentTurnId?: string;
 }
@@ -74,7 +82,10 @@ export interface MasterSandboxSummary {
   setup_sandbox_id?: string | null;
   active_version?: number | null;
   default_env_profile_id?: string | null;
+  setup_script?: string | null;
+  rebuild_recommended?: boolean;
   latest_snapshot?: MasterSnapshotSummary | null;
+  snapshots?: MasterSnapshotSummary[];
   created: number;
   updated: number;
 }
@@ -264,6 +275,7 @@ export class RayTrace {
     /** Returns a Sandbox handle for this master's setup sandbox (org admins only). */
     setupSandbox(id: string): Promise<Sandbox>;
     create(options: { name: string; description?: string; size?: SandboxSize; defaultEnvProfile?: string; setupScript?: string }): Promise<MasterSandboxSummary>;
+    update(id: string, options?: { description?: string; defaultEnvProfile?: string | null; setupScript?: string | null; activeVersion?: number }): Promise<MasterSandboxSummary>;
     publish(id: string, options?: { wait?: boolean; pollIntervalMs?: number }): Promise<MasterSnapshotSummary>;
     getVersion(id: string, version: number): Promise<MasterSnapshotSummary>;
     delete(id: string): Promise<{ id: string; deleted: boolean }>;

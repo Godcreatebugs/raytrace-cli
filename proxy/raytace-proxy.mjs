@@ -45,7 +45,7 @@ const summaryModel = process.env.RAYTACE_SUMMARY_MODEL
   : (routing.models.oss || routing.defaultModel);
 // Bumped whenever the dashboard needs endpoints an older proxy lacks; the
 // CLI restarts a proxy it started that reports less (src/proxy-process.mjs).
-const PROXY_API = 7;
+const PROXY_API = 8;
 const fallbackSession = { session_id: randomUUID(), session_started_at: new Date().toISOString() };
 
 const port = Number(process.env.RAYTACE_PORT || 8797);
@@ -445,11 +445,35 @@ const server = createServer(async (req, res) => {
   }
   // This machine's local sandboxes. With the VM stopped they are still listed,
   // from the CLI's records, as stopped. Prompt history comes from the traces.
+  const shapeLocalSandbox = (box, status) => ({
+    id: box.id, name: box.name, host: 'lima', on_host: true, status, created: box.created,
+    deleted: null, size_bytes: box.size_bytes ?? null, imported_bytes: null, transcripts: true,
+    skipped_count: 0, scan: null, has_env: Boolean(box.has_env),
+    parent_sandbox_id: box.parent_sandbox_id ?? null,
+    parent_sandbox_name: box.parent_sandbox_name ?? null,
+    parent_turn_id: box.parent_turn_id ?? null,
+    branched_at: box.branched_at ?? null,
+  });
   if (req.method === 'GET' && req.url === '/raytace/sandboxes') {
-    const shape = (box, status) => ({ id: box.id, name: box.name, host: 'lima', on_host: true, status, created: box.created,
-      deleted: null, size_bytes: box.size_bytes ?? null, imported_bytes: null, transcripts: true, skipped_count: 0, scan: null });
-    try { return json(200, { sandboxes: (await sandboxes.list()).filter((box) => !box.fork_of).map((box) => shape(box, box.status === 'running' ? 'running' : 'stopped')) }); }
-    catch { return json(200, { sandboxes: (await sandboxes.known()).map((box) => shape(box, 'stopped')) }); }
+    try { return json(200, { sandboxes: (await sandboxes.list()).filter((box) => !box.fork_of).map((box) => shapeLocalSandbox(box, box.status === 'running' ? 'running' : 'stopped')) }); }
+    catch { return json(200, { sandboxes: (await sandboxes.known()).map((box) => shapeLocalSandbox(box, 'stopped')) }); }
+  }
+  const branchRoute = req.url?.match(/^\/raytace\/sandboxes\/(rtp-[a-f0-9]{32})\/branch$/);
+  if (req.method === 'POST' && branchRoute) {
+    if (req.headers['x-raytace-experiment'] !== '1' || !req.headers['content-type']?.includes('application/json')) {
+      return json(403, { error: 'Use the branch control in the dashboard.' });
+    }
+    const chunks = []; let size = 0;
+    for await (const part of req) { size += part.length; if (size > 64_000) return json(413, { error: 'Request too large.' }); chunks.push(part); }
+    let body;
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return json(400, { error: 'Invalid JSON.' }); }
+    try {
+      const child = await sandboxes.branch(branchRoute[1], body);
+      return json(201, shapeLocalSandbox(child, 'running'));
+    } catch (error) {
+      const status = Number.isInteger(error.status) ? error.status : 500;
+      return json(status, { error: status === 503 ? NO_VM : (error.message || 'Branch failed') });
+    }
   }
   // What the kernel layer saw a sandbox do: the fact engine's records in the VM.
   const activityRoute = req.url?.match(/^\/raytace\/sandboxes\/(rtp-[a-f0-9]{32})\/activity(?:\?([a-z0-9=&]{1,80}))?$/);

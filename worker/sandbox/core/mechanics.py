@@ -27,9 +27,22 @@ from core import release
 
 LABEL = 'io.raytace.project'
 FORK_OF = 'io.raytace.fork-of'
+PARENT = 'io.raytace.parent'
 PROJECT_ID = r'rtp-[a-f0-9]{32}'
 FORK_ID = r'rtf-[a-f0-9]{32}'
+SANDBOX_ID = r'rt[pf]-[a-f0-9]{32}'
 SNAPSHOTS = '/home/node/.raytace/snapshots.git'
+# Strict allowlist copied ONLY when auth_mode='owner_session'.
+# Never includes .ssh, .aws, .npmrc, .netrc, .git-credentials, or .raytace/sandbox-token.
+AUTH_ALLOWLIST = (
+    '.claude/.credentials.json',
+    '.claude.json',
+    '.claude/settings.json',
+    '.raytace-codex/config.toml',
+)
+# Separate internal-only opt-in (copy_sandbox_token=True) so Playground replays
+# attribute transcripts back to their parent; never part of AUTH_ALLOWLIST.
+SANDBOX_TOKEN_FILE = '.raytace/sandbox-token'
 # Each sandbox's Claude Code hook, as enable-claude last installed it, root-only.
 HOOKS = Path('/var/lib/raytace/hooks')
 # Each sandbox's restricted files, as set-guardrails last left them, root-only.
@@ -111,8 +124,10 @@ def remember(name):
     state = inspect(name)
     mount = lambda suffix: subprocess.check_output(['docker', 'volume', 'inspect', '-f', '{{.Mountpoint}}', name+'-'+suffix], text=True).strip()
     addresses = [joined.get('IPAddress') for joined in (state.get('NetworkSettings', {}).get('Networks') or {}).values()]
+    labels = state['Config'].get('Labels', {})
     record = {'id': name, 'workspace': mount('workspace'), 'home': mount('home'),
-              'ip': next(filter(None, addresses), None), 'fork_of': state['Config'].get('Labels', {}).get(FORK_OF)}
+              'ip': next(filter(None, addresses), None), 'fork_of': labels.get(FORK_OF),
+              'parent': labels.get(PARENT)}
     CONTAINERS.mkdir(parents=True, exist_ok=True, mode=0o700)
     staged = CONTAINERS / (state['Id']+'.new')
     staged.write_text(json.dumps(record))
@@ -351,21 +366,9 @@ def create_container(name, labels, limits=None, image_name=None, env_volume=Fals
         seed_volume(name+'-env', seed_env_dir)
     return subprocess.check_output(container_args(name, labels, limits, image_name, env_volume=env_volume), text=True).strip()
 
-def fork_container(fork, parent, limits=None, image_name=None):
-    """A sandbox like the project's own, for one Playground fork: same image,
-    limits and network, its own volumes, labelled with the project it forks."""
-    return create_container(fork, ['--label', LABEL+'='+fork, '--label', FORK_OF+'='+parent], limits, image_name)
-
 def image_of(name):
-    """The image a sandbox was made from, so its forks match it (None: image())."""
+    """The image a sandbox was made from, so its children match it (None: image())."""
     return inspect(name).get('Config', {}).get('Image') or None
-
-def fork_state(fork):
-    state = inspect(fork)
-    parent = state['Config'].get('Labels', {}).get(FORK_OF, '')
-    if not re.fullmatch(FORK_ID, fork) or not re.fullmatch(PROJECT_ID, parent):
-        raise ValueError('Not a Playground fork')
-    return state, parent
 
 def safe_path(path):
     parts = PurePosixPath(path)
@@ -373,136 +376,133 @@ def safe_path(path):
         raise ValueError('Invalid workspace path: ' + path[:80])
     return '/workspace/' + str(parts)
 
-def fork_action(action, fork, forget=False, credentials=None):
-    """One Playground fork action. `credentials` says whether fork-create copies
-    the parent's sign-ins into the fork: a function of the request (the
-    caller's policy), or None to copy them unless the request says
-    credentials: false."""
-    if not re.fullmatch(FORK_ID, fork):
-        raise ValueError('Invalid fork ID')
-    if action == 'fork-create':
-        # stdin: {parent, commit, session, transcript, files: {path: text}, delete: [path], hook}
-        data = json.loads(sys.stdin.buffer.read(40 * 1024 * 1024))
-        parent, commit, session = data['parent'], data['commit'], data['session']
-        if not re.fullmatch(PROJECT_ID, parent) or not re.fullmatch(r'[0-9a-f]{40}', commit) \
-                or not re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', session):
-            raise ValueError('Invalid fork request')
-        inspect(parent)
-        preflight()
-        copy_credentials = credentials(data) if credentials else data.get('credentials') is not False
-        cid = fork_container(fork, parent, image_name=image_of(parent))
-        run('docker', 'start', fork, stdout=subprocess.DEVNULL)
-        remember(fork)
-        # The parent is read from below, so it must be running too: it is
-        # often stopped by fork time, and exec into it exits 1.
-        start_container(parent)
-        # The project folder as the snapshot has it, and nothing else.
-        archive = as_node(parent, 'git', '--git-dir='+SNAPSHOTS, 'archive', '--format=tar', commit)
-        as_node(fork, 'tar', '-x', '-C', '/workspace', data=archive)
-        # The user's Claude Code sign-in and the sandbox's RayTrace token (a
-        # local sandbox keeps it in .raytace/sandbox-token, a hosted one in its Codex config).
-        wanted = ['.claude/.credentials.json', '.claude.json', '.claude/settings.json', '.raytace/sandbox-token', '.raytace-codex/config.toml']
-        if not copy_credentials:
-            wanted = []
-        present = [path for path in wanted if subprocess.run(['docker', 'exec', '-u', '1000', parent, 'test', '-f', '/home/node/'+path]).returncode == 0]
-        if present:
-            as_node(fork, 'tar', '-x', '-C', '/home/node', data=as_node(parent, 'tar', '-c', '-C', '/home/node', *present))
-        # The session cut at the forked step, where `claude --resume` finds it.
-        as_node(fork, 'sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh',
-            '/home/node/.claude/projects/-workspace/'+session+'.jsonl', data=data['transcript'].encode())
-        for path, text in (data.get('files') or {}).items():
-            as_node(fork, 'sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh', safe_path(path), data=text.encode())
-        # Excluded files: not in the fork's copy of the project at all.
-        for path in (data.get('delete') or [])[:200]:
-            as_node(fork, 'rm', '-rf', '--', safe_path(path))
-        install_claude_hooks(fork, data['hook'].encode())
-        print(json.dumps({'container_id': cid}))
-    elif action == 'fork-run':
-        # stdin: {session, model, prompt}. Claude's stream-json events go to stdout.
-        state, parent = fork_state(fork)
-        data = json.loads(sys.stdin.buffer.read(65536))
-        if not re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', data['session']) \
-                or not re.fullmatch(r'[A-Za-z0-9_.:/\[\]-]{1,100}', data['model']) or not 0 < len(data['prompt']) <= 4000:
-            raise ValueError('Invalid run request')
-        # gVisor is the sandbox, as for the project's own session.
-        sys.exit(subprocess.call(['docker', 'exec', '-u', '1000', '-w', '/workspace', fork,
-            'claude', '-p', '--resume', data['session'], '--model', data['model'],
-            '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose', data['prompt']]))
-    elif action == 'fork-check':
-        # stdin: {command, seconds}. The user's pass/fail check, run where the
-        # fork left the project, as the agent user: exit 0 passes. Prints
-        # {exit_code, timed_out, output (its last 20 KB, stdout and stderr)}.
-        state, parent = fork_state(fork)
-        data = json.loads(sys.stdin.buffer.read(65536))
-        command, seconds = data.get('command'), data.get('seconds')
-        if not isinstance(command, str) or not 0 < len(command) <= 2000 or not isinstance(seconds, int) or not 0 < seconds <= 1800:
-            raise ValueError('Invalid check request')
-        # timeout(1) inside the sandbox, so the check's own processes end with
-        # it, not only the docker exec client; -k for one that ignores TERM.
-        result = subprocess.run(['docker', 'exec', '-u', '1000', '-w', '/workspace', fork,
-            'timeout', '-k', '5', str(seconds), 'sh', '-c', command], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        output = result.stdout[-20000:].decode('utf-8', 'replace')
-        print(json.dumps({'exit_code': result.returncode, 'timed_out': result.returncode in (124, 137), 'output': output}))
-    elif action == 'fork-collect':
-        # stdin: {original}. The fork's snapshot history goes into the project's
-        # own (refs/forks/<id>/*), so its files outlive the fork, and its last
-        # snapshot is compared with the original run's last one.
-        state, parent = fork_state(fork)
-        data = json.loads(sys.stdin.buffer.read(4096))
-        if not re.fullmatch(r'[0-9a-f]{40}', data['original']):
-            raise ValueError('Invalid original commit')
-        # Both containers are read from below; either may have stopped
-        # since the run (see start_container).
-        start_container(parent)
-        start_container(fork)
-        # A fork that answered without a tool call never snapshots, so its
-        # store has no refs (or does not exist) and `git bundle` exits 128
-        # there. That is a fork with nothing to collect, not a failure:
-        # report no final snapshot and let the fork's check still run.
-        refs = as_node(fork, 'git', '--git-dir='+SNAPSHOTS, 'for-each-ref', '--format=%(refname)', check=False)
-        if not refs.strip():
-            print(json.dumps({'final': None, 'changes': []}))
-            return
-        bundle = as_node(fork, 'sh', '-c', 'git --git-dir="$1" bundle create - --all 2>/dev/null', 'sh', SNAPSHOTS)
-        if not bundle:
-            print(json.dumps({'final': None, 'changes': []}))
-            return
-        as_node(parent, 'sh', '-c', 'cat > /tmp/fork.bundle && git --git-dir="$1" fetch -q /tmp/fork.bundle "+refs/heads/*:refs/forks/$2/*"; '
-            'status=$?; rm -f /tmp/fork.bundle; exit $status', 'sh', SNAPSHOTS, fork, data=bundle)
-        final = as_node(parent, 'sh', '-c', 'git --git-dir="$1" for-each-ref --format="%(objectname)" "refs/forks/$2/"', 'sh', SNAPSHOTS, fork).decode().split()[0]
-        stats = as_node(parent, 'git', '--git-dir='+SNAPSHOTS, 'diff', '--no-renames', '-z', '--numstat', data['original'], final).decode()
-        statuses = as_node(parent, 'git', '--git-dir='+SNAPSHOTS, 'diff', '--no-renames', '-z', '--name-status', data['original'], final).decode().split('\0')
-        counts = {}
-        for entry in filter(None, stats.split('\0')):
-            added, removed, path = entry.split('\t', 2)
-            counts[path] = (None if added == '-' else int(added), None if removed == '-' else int(removed))
-        changes = [{'path': statuses[i + 1], 'status': statuses[i], 'added': counts.get(statuses[i + 1], (None, None))[0],
-                    'removed': counts.get(statuses[i + 1], (None, None))[1]} for i in range(0, len(statuses) - 1, 2) if statuses[i]]
-        print(json.dumps({'final': final, 'changes': changes[:500]}))
-    elif action == 'fork-stop':
-        # Kept for looking around, not running: stops whatever is still going.
-        fork_state(fork)
-        subprocess.run(['docker', 'stop', '-t', '3', fork], stdout=subprocess.DEVNULL, check=True)
-        print(json.dumps({'stopped': fork}))
-    elif action == 'fork-delete':
-        # Only ever a fork: fork_state refuses anything without the fork label.
-        state, parent = fork_state(fork)
-        subprocess.run(['docker', 'rm', '-f', fork], stdout=subprocess.DEVNULL, check=True)
-        (CONTAINERS / (state['Id']+'.json')).unlink(missing_ok=True)
-        # With --forget-evidence (its project destroyed with its logs), what the collector recorded of it too.
-        if forget:
-            evidence(state['Id'], forget=True)
-        for suffix in ('workspace', 'home'):
-            volume = fork+'-'+suffix
-            result = subprocess.run(['docker', 'volume', 'inspect', volume], capture_output=True, text=True)
-            if result.returncode == 0:
-                if json.loads(result.stdout)[0].get('Labels', {}).get(FORK_OF) != parent:
-                    raise ValueError('Unexpected volume ownership; volume retained')
-                run('docker', 'volume', 'rm', volume, stdout=subprocess.DEVNULL)
-        print(json.dumps({'deleted': fork}))
+def safe_cwd(cwd):
+    """Validates a working directory inside /workspace."""
+    if cwd is None:
+        return '/workspace'
+    if not isinstance(cwd, str) or not cwd or len(cwd) > 1024 or '\0' in cwd:
+        raise ValueError('Invalid cwd')
+    parts = PurePosixPath(cwd)
+    if not parts.is_absolute() or '..' in parts.parts:
+        raise ValueError('cwd must stay under /workspace')
+    norm = str(parts)
+    if norm != '/workspace' and not norm.startswith('/workspace/'):
+        raise ValueError('cwd must stay under /workspace')
+    return norm
 
-SNAPSHOT_REF = r'[0-9a-f]{40}|refs/forks/rtf-[a-f0-9]{32}/[A-Za-z0-9_-]{1,40}'
+def _copy_home_allowlist(parent_home, child_home, paths):
+    """Copies only allowlisted regular files from `parent_home` into `child_home`.
+    Symlinks and escaping paths are strictly skipped."""
+    src_root = Path(parent_home).resolve()
+    dst_root = Path(child_home)
+    copied = []
+    for rel in paths:
+        src = Path(parent_home) / rel
+        try:
+            st = os.lstat(src)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        try:
+            src.resolve().relative_to(src_root)
+        except ValueError:
+            continue
+        dst = dst_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            p_st = os.lstat(src.parent)
+            os.chown(dst.parent, p_st.st_uid, p_st.st_gid)
+            os.chmod(dst.parent, stat.S_IMODE(p_st.st_mode))
+        except OSError:
+            pass
+        shutil.copy2(src, dst)
+        try:
+            os.chown(dst, st.st_uid, st.st_gid)
+            os.chmod(dst, stat.S_IMODE(st.st_mode))
+        except OSError:
+            pass
+        copied.append(rel)
+    return copied
+
+def exec_in_sandbox(sid, request, env_file=None):
+    """Generic bounded execution inside a sandbox container (`rtp-*` or `rtf-*`).
+
+    Request JSON:
+      {argv: [str, ...], cwd?: "/workspace/...", timeout_seconds?: 1..1800,
+       mode?: "stream" | "capture", max_output_bytes?: 20000}
+
+    - mode="stream": streams container stdout line-by-line to host stdout and
+      returns the container process exit code (int).
+    - mode="capture": runs to completion/timeout and returns
+      {"exit_code": int, "timed_out": bool, "output": str}.
+    """
+    if not re.fullmatch(SANDBOX_ID, sid):
+        raise ValueError('Invalid sandbox ID')
+    inspect(sid)
+    if not isinstance(request, dict):
+        raise ValueError('Invalid exec request')
+    argv = request.get('argv')
+    if not isinstance(argv, list) or not argv or len(argv) > 256 or not all(
+            isinstance(arg, str) and '\0' not in arg for arg in argv):
+        raise ValueError('argv must be a non-empty list of strings')
+    cwd = safe_cwd(request.get('cwd'))
+    timeout_seconds = request.get('timeout_seconds', 600)
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 1 <= timeout_seconds <= 1800:
+        raise ValueError('timeout_seconds must be an integer between 1 and 1800')
+    mode = request.get('mode', 'stream')
+    if mode not in ('stream', 'capture'):
+        raise ValueError('mode must be "stream" or "capture"')
+    max_output_bytes = request.get('max_output_bytes', 20000)
+    if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int) or not 1 <= max_output_bytes <= 1048576:
+        raise ValueError('max_output_bytes must be an integer between 1 and 1048576')
+    env_args = ['--env-file', str(env_file)] if env_file else []
+    cmd = ['docker', 'exec', *env_args, '-u', '1000', '-w', cwd, sid,
+           'timeout', '-k', '5', str(timeout_seconds), *argv]
+    if mode == 'stream':
+        return subprocess.call(cmd, stdin=subprocess.DEVNULL)
+    result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    output = result.stdout[-max_output_bytes:].decode('utf-8', 'replace')
+    return {'exit_code': result.returncode, 'timed_out': result.returncode in (124, 137), 'output': output}
+
+def collect_snapshots(child_sid, original, parent_sid=None):
+    """Bundles the child's snapshots.git into its parent under refs/forks/<child-id>/*
+    and returns {final, changes}. Accepts both rtp-* and rtf-* children and verifies
+    that the child's io.raytace.fork-of (or io.raytace.parent) label matches `parent_sid`
+    when given."""
+    if not re.fullmatch(SANDBOX_ID, child_sid):
+        raise ValueError('Invalid sandbox ID')
+    if not isinstance(original, str) or not re.fullmatch(r'[0-9a-f]{40}', original):
+        raise ValueError('Invalid original commit')
+    state = inspect(child_sid)
+    labels = state['Config'].get('Labels', {})
+    actual_parent = labels.get(FORK_OF) or labels.get(PARENT) or ''
+    if not re.fullmatch(SANDBOX_ID, actual_parent):
+        raise ValueError('Sandbox has no parent label')
+    if parent_sid is not None and actual_parent != parent_sid:
+        raise ValueError('Child sandbox parent label does not match target parent')
+    start_container(actual_parent)
+    start_container(child_sid)
+    refs = as_node(child_sid, 'git', '--git-dir=' + SNAPSHOTS, 'for-each-ref', '--format=%(refname)', check=False)
+    if not refs.strip():
+        return {'final': None, 'changes': []}
+    bundle = as_node(child_sid, 'sh', '-c', 'git --git-dir="$1" bundle create - --all 2>/dev/null', 'sh', SNAPSHOTS)
+    if not bundle:
+        return {'final': None, 'changes': []}
+    as_node(actual_parent, 'sh', '-c', 'cat > /tmp/fork.bundle && git --git-dir="$1" fetch -q /tmp/fork.bundle "+refs/heads/*:refs/forks/$2/*"; '
+        'status=$?; rm -f /tmp/fork.bundle; exit $status', 'sh', SNAPSHOTS, child_sid, data=bundle)
+    final = as_node(actual_parent, 'sh', '-c', 'git --git-dir="$1" for-each-ref --format="%(objectname)" "refs/forks/$2/"', 'sh', SNAPSHOTS, child_sid).decode().split()[0]
+    stats = as_node(actual_parent, 'git', '--git-dir=' + SNAPSHOTS, 'diff', '--no-renames', '-z', '--numstat', original, final).decode()
+    statuses = as_node(actual_parent, 'git', '--git-dir=' + SNAPSHOTS, 'diff', '--no-renames', '-z', '--name-status', original, final).decode().split('\0')
+    counts = {}
+    for entry in filter(None, stats.split('\0')):
+        added, removed, path = entry.split('\t', 2)
+        counts[path] = (None if added == '-' else int(added), None if removed == '-' else int(removed))
+    changes = [{'path': statuses[i + 1], 'status': statuses[i], 'added': counts.get(statuses[i + 1], (None, None))[0],
+                'removed': counts.get(statuses[i + 1], (None, None))[1]} for i in range(0, len(statuses) - 1, 2) if statuses[i]]
+    return {'final': final, 'changes': changes[:500]}
+
+SNAPSHOT_REF = r'[0-9a-f]{40}|refs/forks/rt[pf]-[a-f0-9]{32}/[A-Za-z0-9_-]{1,40}'
 
 def snapshot_read(project):
     """Read-only views of a project's snapshot history, for the Playground:
@@ -717,26 +717,111 @@ def _volume_mount_optional(vol_name):
     return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
 
 
+def _read_stored_guardrails(sid):
+    """Reads stored guardrails for `sid` if present, else None."""
+    stored = GUARDRAILS / (sid + '.json')
+    if not stored.exists():
+        return None
+    try:
+        data = json.loads(stored.read_text())
+        if isinstance(data, dict):
+            return {
+                'restricted': list(data.get('restricted') or []),
+                'watched': list(data.get('watched') or []),
+                'blocked': list(data.get('blocked') or []),
+            }
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _apply_branch_auth_policy(data, policy):
+    """Evaluates `branch_auth_policy(data)` for CLI `branch` requests.
+    Returns `(auth_mode, copy_sandbox_token)`."""
+    auth_mode = data.get('auth_mode', 'fresh')
+    if auth_mode not in ('fresh', 'owner_session'):
+        raise ValueError('auth_mode must be "fresh" or "owner_session"')
+    copy_sandbox_token = bool(data.get('copy_sandbox_token', False))
+    if policy is None:
+        return auth_mode, copy_sandbox_token
+    decision = policy(data)
+    if isinstance(decision, dict):
+        next_mode = decision.get('auth_mode', 'fresh')
+        if next_mode not in ('fresh', 'owner_session'):
+            raise ValueError('Invalid auth_mode from branch_auth_policy')
+        return next_mode, bool(decision.get('copy_sandbox_token', False))
+    if not decision:
+        return 'fresh', False
+    return auth_mode, copy_sandbox_token
+
+
 def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
-           inherit_workspace=True, inherit_env=True):
-    """Creates a Child sandbox branched from `parent_sid`:
-      - Fresh `/home/node` (NEVER copies parent credentials or agent sign-ins).
-      - Optional two-pass reflink clone of `<parent>-workspace` -> `<child>-workspace`.
-      - Optional reflink clone of `<parent>-env` -> `<child>-env` when present.
-    Pauses a running parent only for the short Pass 2 delta sync."""
-    if not re.fullmatch(PROJECT_ID, parent_sid) or not re.fullmatch(PROJECT_ID, child_sid):
+           workspace_mode='live', inherit_env=True,
+           auth_mode='fresh', copy_sandbox_token=False,
+           commit=None, session=None, transcript=None,
+           files=None, delete=None, hook=None,
+           guardrails_data=None, start_child=None):
+    """Unified Child Sandbox creation from `parent_sid` -> `child_sid` (`CORE_API = 2`).
+
+    Supports both interactive children (`rtp-*`, labelled `io.raytace.parent`) and
+    Playground replays (`rtf-*`, labelled `io.raytace.fork-of`):
+      - `workspace_mode`:
+          - `'live'`: two-pass reflink clone of `<parent>-workspace` -> `<child>-workspace`.
+          - `'snapshot'`: extracts `commit` from parent's `snapshots.git` into `<child>-workspace`.
+          - `'empty'`: empty `/workspace` (does not inherit workspace guardrails).
+      - `inherit_env`: reflink clones `<parent>-env` -> `<child>-env` when present.
+      - `auth_mode`: `'fresh'` (empty `/home/node`) or `'owner_session'` (copies ONLY `AUTH_ALLOWLIST`).
+      - `copy_sandbox_token`: separate internal opt-in copying `.raytace/sandbox-token` for Playground attribution.
+      - Optional `transcript` (+ `session`), `files`, `delete`, `hook`, and `guardrails_data`.
+      - Carries over parent guardrails (`restricted`, `watched`, `blocked`) whenever `workspace_mode != 'empty'`,
+        applied AFTER host-supplied `files`/`delete` overrides.
+    Returns `{container_id, parent_id, child_id, has_env, auth_files, pause_ms}`."""
+    if not re.fullmatch(SANDBOX_ID, parent_sid) or not re.fullmatch(SANDBOX_ID, child_sid):
         raise ValueError('Invalid sandbox ID')
     if parent_sid == child_sid:
         raise ValueError('Child sandbox ID must differ from parent')
+    if workspace_mode not in ('live', 'snapshot', 'empty'):
+        raise ValueError('workspace_mode must be "live", "snapshot", or "empty"')
+    if auth_mode not in ('fresh', 'owner_session'):
+        raise ValueError('auth_mode must be "fresh" or "owner_session"')
+    if workspace_mode == 'snapshot':
+        if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
+            raise ValueError('snapshot workspace_mode requires a 40-char hex commit')
+    if transcript is not None:
+        if not isinstance(transcript, str) or not isinstance(session, str) \
+                or not re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', session):
+            raise ValueError('transcript requires a valid session UUID')
+    if files is not None:
+        if not isinstance(files, dict):
+            raise ValueError('files must be a mapping of path -> text')
+        for path, text in files.items():
+            safe_path(path)
+            if not isinstance(text, str):
+                raise ValueError('file contents must be text')
+    if delete is not None:
+        if not isinstance(delete, list) or len(delete) > 200:
+            raise ValueError('delete must be a list of up to 200 paths')
+        for path in delete:
+            safe_path(path)
+    hook_bytes = None
+    if hook is not None:
+        hook_bytes = hook.encode('utf-8') if isinstance(hook, str) else hook
+        if not isinstance(hook_bytes, (bytes, bytearray)) or not 0 < len(hook_bytes) <= 262144:
+            raise ValueError('Expected the hook script')
+
     parent_state = inspect(parent_sid)
     parent_running = bool(parent_state.get('State', {}).get('Running'))
-    parent_ws = _volume_mount_optional(f'{parent_sid}-workspace')
+    parent_ws = _volume_mount_optional(f'{parent_sid}-workspace') if workspace_mode == 'live' else None
     parent_env = _volume_mount_optional(f'{parent_sid}-env') if inherit_env else None
     use_env = bool(parent_env)
     preflight()
 
+    is_fork = bool(re.fullmatch(FORK_ID, child_sid))
+    relation_label = (FORK_OF if is_fork else PARENT) + '=' + parent_sid
+    base_labels = ['--label', LABEL + '=' + child_sid, '--label', relation_label]
+
     if expect_release is None:
-        cid = create_container(child_sid, ['--label', LABEL + '=' + child_sid], limits,
+        cid = create_container(child_sid, base_labels, limits,
                                image_name=image_of(parent_sid), env_volume=use_env)
     else:
         with release.lock(shared=True):
@@ -744,18 +829,19 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
             if not active or active.get('id') != expect_release:
                 raise SystemExit(f'RayTrace: this host runs release {(active or {}).get("id") or "none"}, '
                                  f'not {expect_release}; no sandbox was created.')
-            cid = create_container(child_sid, ['--label', LABEL + '=' + child_sid, '--label', release.LABEL + '=' + expect_release],
+            cid = create_container(child_sid, [*base_labels, '--label', release.LABEL + '=' + expect_release],
                                    limits, active['image'], env_volume=use_env)
 
     child_ws = _volume_mount_optional(f'{child_sid}-workspace')
     child_env = _volume_mount_optional(f'{child_sid}-env') if use_env else None
 
     pairs = []
-    if inherit_workspace and parent_ws and child_ws:
+    if workspace_mode == 'live' and parent_ws and child_ws:
         pairs.append((parent_ws, child_ws))
     if use_env and parent_env and child_env:
         pairs.append((parent_env, child_env))
 
+    pause_ms = 0
     if pairs:
         if not parent_running:
             for src, dst in pairs:
@@ -767,6 +853,7 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
                 if any(Path(src).iterdir()):
                     subprocess.run(['cp', '-a', '--reflink=auto', f'{src}/.', str(dst)],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+            t_pause = time.monotonic()
             run('docker', 'pause', parent_sid, stdout=subprocess.DEVNULL)
             try:
                 for src, dst in pairs:
@@ -774,9 +861,91 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
             finally:
                 subprocess.run(['docker', 'unpause', parent_sid],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            pause_ms = int((time.monotonic() - t_pause) * 1000)
 
-    remember(child_sid)
-    return cid
+    # Copy allowlisted auth files and/or internal sandbox token separately.
+    wanted_home = []
+    if auth_mode == 'owner_session':
+        wanted_home.extend(AUTH_ALLOWLIST)
+    if copy_sandbox_token:
+        wanted_home.append(SANDBOX_TOKEN_FILE)
+    auth_copied = []
+    if wanted_home:
+        parent_home = _volume_mount_optional(f'{parent_sid}-home')
+        child_home = _volume_mount_optional(f'{child_sid}-home')
+        if parent_home and child_home:
+            copied = _copy_home_allowlist(parent_home, child_home, wanted_home)
+            auth_copied = [p for p in copied if p in AUTH_ALLOWLIST]
+
+    needs_running = (workspace_mode == 'snapshot') or (transcript is not None) or bool(files) or bool(delete) or (hook_bytes is not None)
+    want_started = needs_running if start_child is None else bool(start_child)
+    child_running = False
+
+    if needs_running:
+        run('docker', 'start', child_sid, stdout=subprocess.DEVNULL)
+        child_running = True
+        remember(child_sid)
+
+    if workspace_mode == 'snapshot':
+        start_container(parent_sid)
+        archive = as_node(parent_sid, 'git', '--git-dir=' + SNAPSHOTS, 'archive', '--format=tar', commit)
+        as_node(child_sid, 'tar', '-x', '-C', '/workspace', data=archive)
+
+    if transcript is not None:
+        as_node(child_sid, 'sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh',
+                '/home/node/.claude/projects/-workspace/' + session + '.jsonl', data=transcript.encode('utf-8'))
+
+    # User-supplied overrides are applied BEFORE guardrails so counterfactual edits to
+    # restricted files still work while the agent cannot mutate them during execution.
+    for path, text in (files or {}).items():
+        as_node(child_sid, 'sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh',
+                safe_path(path), data=text.encode('utf-8'))
+    for path in (delete or [])[:200]:
+        as_node(child_sid, 'rm', '-rf', '--', safe_path(path))
+
+    if hook_bytes is not None:
+        enable_claude(child_sid, bytes(hook_bytes))
+
+    # Carry over parent guardrails (restricted, watched, blocked) when inheriting workspace.
+    if workspace_mode in ('live', 'snapshot'):
+        inherited_guardrails = guardrails_data if guardrails_data is not None else _read_stored_guardrails(parent_sid)
+        if inherited_guardrails and (
+            inherited_guardrails.get('restricted')
+            or inherited_guardrails.get('watched')
+            or inherited_guardrails.get('blocked')
+        ):
+            restricted = list(inherited_guardrails.get('restricted') or [])
+            watched = list(inherited_guardrails.get('watched') or [])
+            blocked = list(inherited_guardrails.get('blocked') or [])
+            if child_running:
+                if restricted:
+                    # Stop briefly so restricted files get OS-level immutable lock before the agent runs.
+                    run('docker', 'stop', '-t', '3', child_sid, stdout=subprocess.DEVNULL)
+                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+                    if want_started:
+                        start(child_sid)
+                    else:
+                        child_running = False
+                else:
+                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+            else:
+                guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+
+    if want_started and not child_running:
+        start(child_sid)
+    elif not want_started and child_running:
+        run('docker', 'stop', '-t', '3', child_sid, stdout=subprocess.DEVNULL)
+    else:
+        remember(child_sid)
+
+    return {
+        'container_id': cid,
+        'parent_id': parent_sid,
+        'child_id': child_sid,
+        'has_env': use_env,
+        'auth_files': auth_copied,
+        'pause_ms': pause_ms,
+    }
 
 def import_archive(cid, archive):
     """The project files of a validated import archive into /workspace, owned by the agent user."""
@@ -996,10 +1165,13 @@ def listing():
     for cid in ids:
         d = json.loads(subprocess.check_output(['docker', 'inspect', '--size', cid]))[0]
         labels = d['Config'].get('Labels', {})
+        mounts = d.get('Mounts') or []
         result.append({'id': d['Name'].lstrip('/'), 'container_id': d['Id'],
             'status': d['State']['Status'], 'created': d['Created'],
             'persistent_volumes': labels.get('io.raytace.storage') == 'volumes-v1',
+            'has_env': any(m.get('Destination') == '/opt/env' for m in mounts),
             'size_bytes': d.get('SizeRw', 0), 'fork_of': labels.get(FORK_OF),
+            'parent': labels.get(PARENT),
             'release': labels.get(release.LABEL), 'image': d['Config'].get('Image')})
     return result
 
@@ -1020,8 +1192,8 @@ def set_guardrails(sid, state, sent):
         raise ValueError('Invalid blocked list')
     return guardrails(sid, state, lists['restricted'], lists['watched'], blocked)
 
-ACTIONS = ['create', 'list', 'start', 'shell', 'stop', 'delete', 'set-token', 'enable-claude', 'evidence', 'activity',
-           'fork-create', 'fork-run', 'fork-check', 'fork-collect', 'fork-stop', 'fork-delete', 'snapshot',
+ACTIONS = ['create', 'branch', 'exec', 'collect-snapshots', 'list', 'start', 'shell', 'stop', 'delete',
+           'set-token', 'enable-claude', 'evidence', 'activity', 'snapshot',
            'set-guardrails', 'guardrails', 'version']
 
 def version_payload():
@@ -1030,19 +1202,20 @@ def version_payload():
     return {'core': version(), 'core_api': CORE_API, 'evidence_schema': EVIDENCE_SCHEMA,
             'release': release.active(), 'image': image()}
 
-def main(extra_actions=None, fork_credentials=None, argv=None):
+def main(extra_actions=None, branch_auth_policy=None, argv=None):
     """The host command line: `projects.py <action> [id] ...`.
 
     `extra_actions` maps further action names to functions(opts, state), for a
     host layer that adds its own (state is the sandbox's inspect(), or None for
-    an action without an id). `fork_credentials` is fork_action's `credentials`."""
+    an action without an id). `branch_auth_policy` is an optional callback
+    `fn(request_dict)` governing `auth_mode` / `copy_sandbox_token` on `branch`."""
     extra_actions = extra_actions or {}
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=ACTIONS + sorted(extra_actions))
     parser.add_argument('id', nargs='?')
     parser.add_argument('--archive')
     parser.add_argument('--confirm')
-    parser.add_argument('--release', help='create: only from this active release (core/release.py)')
+    parser.add_argument('--release', help='create/branch: only from this active release (core/release.py)')
     parser.add_argument('--since', type=int, default=0, help='activity: from this epoch ms')
     parser.add_argument('--until', type=int, default=0, help='activity: up to this epoch ms')
     parser.add_argument('--forget-evidence', action='store_true', help='delete: also delete what the collector recorded for it')
@@ -1054,11 +1227,9 @@ def main(extra_actions=None, fork_credentials=None, argv=None):
         return print(json.dumps(listing()))
     if opts.action == 'version':
         return print(json.dumps(version_payload()))
-    if opts.action.startswith('fork-'):
-        return fork_action(opts.action, opts.id or '', opts.forget_evidence, fork_credentials)
-    if not opts.id or not re.fullmatch(PROJECT_ID, opts.id):
-        parser.error('Invalid sandbox ID')
     if opts.action == 'create':
+        if not opts.id or not re.fullmatch(PROJECT_ID, opts.id):
+            parser.error('Invalid sandbox ID')
         if opts.release is not None and not re.fullmatch(release.ID, opts.release):
             parser.error('Invalid release id')
         # Over SSH the archive arrives on stdin; staged where a copied one would be.
@@ -1070,9 +1241,44 @@ def main(extra_actions=None, fork_credentials=None, argv=None):
         finally:
             if staged:
                 Path(opts.archive).unlink(missing_ok=True)
+    if opts.action == 'branch':
+        if not opts.id or not re.fullmatch(SANDBOX_ID, opts.id):
+            parser.error('Invalid sandbox ID')
+        if opts.release is not None and not re.fullmatch(release.ID, opts.release):
+            parser.error('Invalid release id')
+        data = json.loads(sys.stdin.buffer.read(40 * 1024 * 1024))
+        auth_mode, copy_sandbox_token = _apply_branch_auth_policy(data, branch_auth_policy)
+        result = branch(
+            data['parent'], opts.id,
+            expect_release=opts.release,
+            workspace_mode=data.get('workspace_mode', 'live'),
+            inherit_env=bool(data.get('inherit_env', True)),
+            auth_mode=auth_mode,
+            copy_sandbox_token=copy_sandbox_token,
+            commit=data.get('commit'),
+            session=data.get('session'),
+            transcript=data.get('transcript'),
+            files=data.get('files'),
+            delete=data.get('delete'),
+            hook=data.get('hook'),
+            guardrails_data=data.get('guardrails'),
+            start_child=data.get('start'),
+        )
+        return print(json.dumps(result))
+    if not opts.id or not re.fullmatch(SANDBOX_ID, opts.id):
+        parser.error('Invalid sandbox ID')
     state = inspect(opts.id)
     if opts.action in extra_actions:
         return extra_actions[opts.action](opts, state)
+    if opts.action == 'exec':
+        data = json.loads(sys.stdin.buffer.read(65536))
+        outcome = exec_in_sandbox(opts.id, data)
+        if data.get('mode', 'stream') == 'stream':
+            sys.exit(outcome)
+        return print(json.dumps(outcome))
+    if opts.action == 'collect-snapshots':
+        data = json.loads(sys.stdin.buffer.read(4096))
+        return print(json.dumps(collect_snapshots(opts.id, data['original'], parent_sid=data.get('parent'))))
     if opts.action == 'evidence':
         return evidence(state['Id'])
     if opts.action == 'activity':

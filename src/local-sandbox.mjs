@@ -240,6 +240,80 @@ export async function create(name, { root, files, skipped, total, archive }) {
   say(`Open it:  raytrace connect ${name}`);
 }
 
+/** Derives a unique local sandbox name when branching without an explicit `--name`. */
+export function defaultBranchName(parentName, boxes = registry()) {
+  const base = `${String(parentName || 'sandbox').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 52)}-branch`;
+  if (!byName(boxes, base)) return base;
+  for (let n = 2; n < 1000; n += 1) {
+    const candidate = `${base.slice(0, 58)}-${n}`;
+    if (!byName(boxes, candidate)) return candidate;
+  }
+  return `${base.slice(0, 50)}-${randomBytes(4).toString('hex')}`;
+}
+
+/** Creates a local child sandbox branched from an existing local parent sandbox. */
+export async function branch(parentRef, {
+  name: requestedName = null,
+  inheritWorkspace = true,
+  inheritEnv = true,
+  inheritAuth = false,
+  parentTurnId = null,
+} = {}) {
+  const parentId = pickId(parentRef);
+  const boxes = registry();
+  const parent = boxes[parentId];
+  const childName = requestedName ? sandboxName({ name: requestedName }, parent.root || parent.name) : defaultBranchName(parent.name, boxes);
+  ensureVm();
+  const childId = `rtp-${randomBytes(16).toString('hex')}`;
+  const token = randomBytes(32).toString('base64url');
+  say(`Branching local sandbox ${childName} from ${parent.name} (${parentId})...`);
+  const resRaw = projects(['branch', childId], {
+    input: JSON.stringify({
+      parent: parentId,
+      workspace_mode: inheritWorkspace ? 'live' : 'empty',
+      inherit_env: Boolean(inheritEnv),
+      auth_mode: inheritAuth ? 'owner_session' : 'fresh',
+      copy_sandbox_token: false,
+      start: false,
+    }),
+  }).stdout;
+  const info = JSON.parse(resRaw.trim().split('\n').at(-1) || '{}');
+  const now = new Date().toISOString();
+  save({
+    ...registry(),
+    [childId]: {
+      name: childName,
+      root: inheritWorkspace ? (parent.root ?? null) : null,
+      token,
+      created: now,
+      parent_sandbox_id: parentId,
+      parent_sandbox_name: parent.name,
+      parent_turn_id: parentTurnId || null,
+      branched_at: now,
+      has_env: Boolean(info.has_env),
+    },
+  });
+  projects(['start', childId]);
+  projects(['enable-claude', childId], { input: readFileSync(HOOK) });
+  projects(['set-token', childId], { input: token });
+  await ensureBridge();
+  const details = [inheritWorkspace ? 'workspace cloned' : 'empty workspace'];
+  if (info.has_env) details.push('/opt/env cloned');
+  details.push(inheritAuth ? 'Claude/Codex login copied (allowlisted files only)' : 'fresh /home/node');
+  say(`\nLocal child sandbox ${childName} (${childId}) branched from ${parent.name} (${parentId}).`);
+  say(`  ${details.join(' · ')}`);
+  if (parentTurnId) say(`  parent turn: ${parentTurnId}`);
+  say(`  Connect: raytrace connect ${childName}`);
+  return {
+    id: childId,
+    name: childName,
+    parent_sandbox_id: parentId,
+    parent_sandbox_name: parent.name,
+    parent_turn_id: parentTurnId || null,
+    has_env: Boolean(info.has_env),
+  };
+}
+
 /** This machine's local sandboxes with their state: running, stopped, or
  * missing (in the registry, gone from the VM). `vmRunning` says whether the
  * states were read from the VM; when it is not running, all are stopped. */
@@ -260,7 +334,8 @@ export async function list() {
   if (!sandboxes.length) { say('No local sandboxes. Create one from a Git repository: raytrace sandbox create --local'); return; }
   for (const box of sandboxes) {
     const age = Math.round((Date.now() - Date.parse(box.created)) / 60000);
-    say(`${box.name.padEnd(20)}  ${box.status.padEnd(8)}  ${box.id}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old, local)`);
+    const parentTag = box.parent_sandbox_id ? `  from:${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
+    say(`${box.name.padEnd(20)}  ${box.status.padEnd(8)}  ${box.id}${parentTag}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old, local)`);
   }
   if (!running) say(`\nThe RayTrace VM is stopped; \`raytrace sandbox start <name>\` starts it.`);
 }
@@ -428,7 +503,10 @@ export async function destroy(ref, flags, { ask, interactive }) {
     say('Its Claude Code sessions stay in your dashboard.');
   }
   // The VM's record of it goes either way: deleted, or by now in the archive.
-  for (const fork of forks) projects(['fork-delete', fork, '--forget-evidence']);
+  for (const fork of forks) {
+    projects(['stop', fork], { check: false });
+    projects(['delete', fork, '--confirm', fork, '--forget-evidence']);
+  }
   if (deleteLogs) for (const fork of forks) rmSync(transcripts(fork), { recursive: true, force: true });
   if (exists) projects(['delete', id, '--confirm', id, '--forget-evidence']);
   const boxes = registry();

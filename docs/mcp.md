@@ -98,10 +98,10 @@ This is the full list of tools exposed by `raytrace mcp`.
 | Tool | What it does |
 |---|---|
 | `login` | signs in to RayTrace (cloud only): shows a code to approve in the browser |
-| `create_sandbox` | copies the open Git project into a new sandbox. `local: true` for one on your machine, `agent: "codex"` to open it with Codex, `connect: false` to skip opening a terminal, `master` (cloud only) to pre-load `/opt/env` dependencies from an org master sandbox, `env_profile` (cloud only) to attach an encrypted org env profile, `github: true` to also make it a clone of the project's GitHub repository its agent can push to (`github_repo` for another; see [Connect GitHub](cloud.md#connect-github)) |
-| `branch_sandbox` | creates a child cloud sandbox branched from a `parent` (`rtp-...`): clones `/workspace` (optional) and `/opt/env` with a clean `/home/node`, optional attenuated `inherit_git` (`"none"`, `"read"`, `"write"`), and optional `inherit_env_profile` |
+| `create_sandbox` | creates a sandbox from the open Git project, a cloud Master Sandbox (`master`, optional `empty: true` with no Git repo needed), or an existing `parent` sandbox (`parent` + exact-set `inherit` scopes, optional `inherit_git`, `parent_turn_id`). Supports `local: true`, `size` (`small`/`medium`/`large`), `env_profile`, `agent`, `connect`, and `github: true` (`github_repo`) |
+| `branch_sandbox` | creates a child sandbox (cloud or local) from a `parent`: clones `/workspace` (`inherit_workspace`), `/opt/env` (`inherit_env`), optional allowlisted agent login (`inherit_auth`; cloud parent owner only), and on cloud optional attenuated `inherit_git` (`"none"`, `"read"`, `"write"`) and `inherit_env_profile` |
 | `connect_sandbox` | opens a terminal in an existing sandbox with Claude Code (default), Codex (`agent: "codex"`) or a plain shell (`agent: "none"`); starts it first if it's stopped |
-| `list_sandboxes`, `sandbox_status` | your local and cloud sandboxes, and one sandbox's details or creation progress |
+| `list_sandboxes`, `sandbox_status` | your local and cloud sandboxes (including master, env profile, and parent lineage), and one sandbox's details or creation progress |
 | `start_sandbox`, `stop_sandbox` | stopping keeps the files |
 | `destroy_sandbox` | deletes a sandbox. Cloud: its traces go too, unless `keep_traces` (paid plans). Local: its logs are archived, unless `delete_logs` |
 | `run_command`, `get_command_result`, `cancel_command` | run shell commands in a cloud sandbox from the chat: up to 4 at once, 120 s by default and at most 30 minutes, with the real exit code and output |

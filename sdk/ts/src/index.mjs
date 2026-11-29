@@ -171,13 +171,15 @@ export class Sandbox {
     return data;
   }
 
-  async branch({ name = undefined, size = undefined, inheritWorkspace = true, inheritGit = 'none', inheritEnvProfile = false, envProfile = undefined, parentTurnId = undefined } = {}) {
+  async branch({ name = undefined, size = undefined, inheritWorkspace = true, inheritEnv = undefined, inheritGit = 'none', inheritEnvProfile = false, inheritAuth = undefined, envProfile = undefined, parentTurnId = undefined } = {}) {
     const body = {
       ...(name ? { name } : {}),
       ...(size ? { size } : {}),
       inherit_workspace: inheritWorkspace,
+      ...(inheritEnv !== undefined ? { inherit_env: Boolean(inheritEnv) } : {}),
       inherit_git: inheritGit,
       inherit_env_profile: inheritEnvProfile,
+      ...(inheritAuth !== undefined ? { inherit_auth: Boolean(inheritAuth) } : {}),
       ...(envProfile ? { env_profile: envProfile } : {}),
       ...(parentTurnId ? { parent_turn_id: parentTurnId } : {}),
     };
@@ -281,8 +283,10 @@ class SandboxesResource {
       ...(options.name ? { name: options.name } : {}),
       ...(options.size ? { size: options.size } : {}),
       inherit_workspace: options.inheritWorkspace ?? true,
+      ...(options.inheritEnv !== undefined ? { inherit_env: Boolean(options.inheritEnv) } : {}),
       inherit_git: options.inheritGit ?? 'none',
       inherit_env_profile: options.inheritEnvProfile ?? false,
+      ...(options.inheritAuth !== undefined ? { inherit_auth: Boolean(options.inheritAuth) } : {}),
       ...(options.envProfile ? { env_profile: options.envProfile } : {}),
       ...(options.parentTurnId ? { parent_turn_id: options.parentTurnId } : {}),
     };
@@ -391,6 +395,16 @@ class MastersResource {
     if (defaultEnvProfile !== undefined) body.default_env_profile = defaultEnvProfile;
     if (setupScript !== undefined) body.setup_script = setupScript;
     const { data } = await this._client.request('POST', '/v1/masters', { body });
+    return data;
+  }
+
+  async update(id, { description = undefined, defaultEnvProfile = undefined, setupScript = undefined, activeVersion = undefined } = {}) {
+    const body = {};
+    if (description !== undefined) body.description = description;
+    if (defaultEnvProfile !== undefined) body.default_env_profile = defaultEnvProfile;
+    if (setupScript !== undefined) body.setup_script = setupScript;
+    if (activeVersion !== undefined) body.active_version = activeVersion;
+    const { data } = await this._client.request('PUT', `/v1/masters/${encodeURIComponent(id)}`, { body });
     return data;
   }
 

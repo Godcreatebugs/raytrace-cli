@@ -2,7 +2,7 @@
  * Playground forks: rerun a sandboxed Claude Code session from one step, with
  * that step's context or files changed, and compare where it ends up.
  *
- * A fork is its own sandbox (worker/sandbox/projects.py fork-*), so every path
+ * A fork is its own sandbox (worker/sandbox/projects.py branch / exec / collect-snapshots / stop / delete), so every path
  * in the session means what it meant originally and the project's real
  * workspace is out of reach. It starts from the snapshot the project folder
  * was at just before the forked step (workspace_snapshots), resumes Claude
@@ -44,16 +44,16 @@ export const MAX_REPEAT = 10;
 const MAX_EVENTS = 400;
 
 /** The command that runs one projects.py action in the local sandbox VM. */
-export function workerCommand(action, id) {
-  const args = [action, ...(id ? [id] : [])];
+export function workerCommand(action, id, extraArgs = []) {
+  const args = [action, ...(id ? [id] : []), ...extraArgs];
   return [limactl(), ['shell', '--workdir', '/', VM, 'sudo', 'python3', '/opt/raytace/projects.py', ...args]];
 }
 
 /** Runs one projects.py action in the VM with a JSON stdin; resolves with its
  * exit code and output. `onLine` sees stdout line by line as it arrives. */
-export function vmAction(action, id, input, { onLine = null, signal = null } = {}) {
+export function vmAction(action, id, input, { onLine = null, signal = null, extraArgs = [] } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(...workerCommand(action, id), { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(...workerCommand(action, id, extraArgs), { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; let pending = '';
     child.stdout.on('data', (chunk) => {
       const text = chunk.toString();
@@ -71,8 +71,8 @@ export function vmAction(action, id, input, { onLine = null, signal = null } = {
   });
 }
 
-async function vmJson(action, id, input) {
-  const { code, stdout, stderr } = await vmAction(action, id, input);
+async function vmJson(action, id, input, options = {}) {
+  const { code, stdout, stderr } = await vmAction(action, id, input, options);
   if (code !== 0) throw new Error(`${action} failed: ${(stderr.trim().split('\n').at(-1) || `exit ${code}`).slice(0, 300)}`);
   return JSON.parse(stdout.trim().split('\n').at(-1) || '{}');
 }
@@ -274,11 +274,31 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
   async function run(job, { transcript, files, exclude }, controller) {
     const deadline = setTimeout(() => { job.timed_out = true; controller.abort(); }, job.minutes * 60_000);
     try {
-      await vmJson('fork-create', job.id, { parent: job.parent, commit: job.start_snapshot, session: job.session, transcript, files, delete: exclude, hook: hookSource() });
+      await vmJson('branch', job.id, {
+        parent: job.parent,
+        workspace_mode: 'snapshot',
+        inherit_env: true,
+        auth_mode: 'owner_session',
+        copy_sandbox_token: true,
+        commit: job.start_snapshot,
+        session: job.session,
+        transcript,
+        files,
+        delete: exclude,
+        hook: hookSource(),
+        start: true,
+      });
       job.status = 'running'; save(job);
       log(`[raytace][playground] ${job.id.slice(0, 12)} forked ${job.parent.slice(0, 12)} at snapshot ${job.start_snapshot.slice(0, 8)}; running ${job.model}`);
       let lastSave = 0;
-      const { code, stderr } = await vmAction('fork-run', job.id, { session: job.session, model: job.model, prompt: job.prompt }, {
+      const runTimeout = Math.min(1800, Math.max(60, Math.round(job.minutes * 60)));
+      const { code, stderr } = await vmAction('exec', job.id, {
+        argv: ['claude', '-p', '--resume', job.session, '--model', job.model,
+          '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose', job.prompt],
+        cwd: '/workspace',
+        timeout_seconds: runTimeout,
+        mode: 'stream',
+      }, {
         signal: controller.signal,
         onLine: (line) => {
           try { applyRunEvent(job, JSON.parse(line)); } catch { return; }
@@ -290,7 +310,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
       job.status = 'collecting'; save(job);
       // The Stop hook's last transcript send runs as Claude Code exits.
       await new Promise((resolve) => setTimeout(resolve, 3000));
-      const collected = await vmJson('fork-collect', job.id, { original: job.original_final });
+      const collected = await vmJson('collect-snapshots', job.id, { original: job.original_final, parent: job.parent });
       job.comparison = { original: job.original_final, fork: collected.final, changes: collected.changes ?? [],
         same_files: collected.final ? (collected.changes ?? []).length === 0 : null };
       // Checked even when Claude Code failed or ran out of time: what it left
@@ -309,7 +329,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
       // Never reached the check: the fork could not start, or was deleted.
       if (job.check?.status === 'pending') job.check.status = 'skipped';
       save(job);
-      await vmJson('fork-stop', job.id, null).catch(() => {});
+      await vmJson('stop', job.id, null).catch(() => {});
       await retire(job.id);
       log(`[raytace][playground] ${job.id.slice(0, 12)} ${job.status}${job.comparison ? `, ${job.comparison.changes.length} file(s) differ from the original` : ''}${job.check ? `, check ${job.check.status}` : ''}${job.error ? `: ${job.error}` : ''}`);
     }
@@ -320,7 +340,13 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
     job.status = 'checking'; job.check.status = 'running'; save(job);
     const started = Date.now();
     try {
-      const { code, stdout, stderr } = await vmAction('fork-check', job.id, { command: job.check.command, seconds: CHECK_SECONDS }, { signal: controller.signal });
+      const { code, stdout, stderr } = await vmAction('exec', job.id, {
+        argv: ['sh', '-c', job.check.command],
+        cwd: '/workspace',
+        timeout_seconds: CHECK_SECONDS,
+        mode: 'capture',
+        max_output_bytes: 20000,
+      }, { signal: controller.signal });
       if (code !== 0) throw new Error((stderr.trim().split('\n').at(-1) || `exit ${code}`).slice(0, 300));
       const outcome = JSON.parse(stdout.trim().split('\n').at(-1) || '{}');
       Object.assign(job.check, { exit_code: outcome.exit_code, output: outcome.output ?? '',
@@ -345,7 +371,8 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
       save(job); return job;
     }
     controllers.get(id)?.abort();
-    await vmJson('fork-delete', id, null).catch((error) => { if (!/No such|not found|Invalid sandbox/i.test(error.message)) throw error; });
+    await vmJson('stop', id, null).catch(() => {});
+    await vmJson('delete', id, null, { extraArgs: ['--confirm', id] }).catch((error) => { if (!/No such|not found|Invalid sandbox/i.test(error.message)) throw error; });
     job.deleted_at = new Date().toISOString(); save(job);
     return job;
   }
@@ -384,7 +411,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
           // Retaining a recent or kept fork must retain its files, not its execution.
           job.recovery_stop_pending = true; // block new work while the stop is in flight too
           try {
-            await vmJson('fork-stop', job.id, null);
+            await vmJson('stop', job.id, null);
           } catch (error) {
             // A creating job may not have made its container. Confirm absence
             // with a successful host inventory; an unreachable host proves nothing.
@@ -418,7 +445,8 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
       for (const box of JSON.parse(stdout || '[]')) {
         if (FORK_ID.test(box.id) && !forks.has(box.id)) {
           log(`[raytace][playground] fork sandbox ${box.id} is not in this RayTrace's records; delete it with: `
-            + workerCommand('fork-delete', box.id).flat().join(' '));
+            + workerCommand('stop', box.id).flat().join(' ') + ' && '
+            + workerCommand('delete', box.id, ['--confirm', box.id]).flat().join(' '));
         }
       }
     }

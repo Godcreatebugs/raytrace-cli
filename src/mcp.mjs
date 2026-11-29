@@ -26,7 +26,7 @@ import { isLocal, localSandboxes, promptsLink, registry, sandboxName } from './l
 import { install, paths } from './paths.mjs';
 import { openTerminal, shellQuote } from './terminal.mjs';
 import { AGENTS } from './agents.mjs';
-import { checkId, connectRepo, creditPlan, isCreditRefusal, listProject, liveSandboxes, packArchive, repoRoot, upload } from './sandbox.mjs';
+import { checkId, connectRepo, creditPlan, isCreditRefusal, listProject, liveSandboxes, packArchive, parseInheritScopes, repoRoot, upload, validateSize } from './sandbox.mjs';
 import { ACCOUNT_URL, githubRepo, localRepo, pushPrefix } from './github.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -75,12 +75,13 @@ const TOOLS = [
   {
     name: 'create_sandbox',
     title: 'Create a sandbox',
-    description: 'Copy a Git project into a new sandbox and start it: a cloud sandbox by default (uploaded; takes a minute or so), or with local: true one on this machine in a Lima VM (nothing uploaded, no sign-in). Copies what git tracks or would track, never .env files, keys or credentials; up to 200 MiB, 25 MiB a file, 20,000 files.',
+    description: 'Create and start a sandbox: from the open Git project, from a published cloud Master Sandbox (with optional empty: true), or as an isolated child of an existing parent sandbox (parent + inherit). Cloud by default, or local: true on this machine in a Lima VM.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'A folder inside the Git project to upload; relative paths are resolved against the workspace. Defaults to the open workspace.' },
         name: { type: 'string', description: "The sandbox's name. Defaults to the project folder's name. A local sandbox's name must be unique on this machine: letters, digits, dot, dash and underscore." },
+        size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'Cloud only: sandbox size (defaults to small, or parent size when creating a child).' },
         local: { type: 'boolean', description: "Create the sandbox on this machine instead of RayTrace's cloud. Use when the user asks for a local sandbox. The first one sets up a Linux VM (several minutes)." },
         install_lima: { type: 'boolean', description: `With local: download Lima ${LIMA_VERSION} (open source, about 25-40 MB, no admin rights) when it is not installed. Only after the user agrees.` },
         connect: { type: 'boolean', description: 'Open a terminal connected to the new sandbox with a coding agent running in it, once it is ready. Defaults to true.' },
@@ -88,6 +89,11 @@ const TOOLS = [
         github: { type: 'boolean', description: "Cloud only: also make the sandbox a clone of the project's GitHub repository (its origin), on a branch its agent may push to. Needs the RayTrace GitHub App connected for the user's organization." },
         github_repo: { type: 'string', description: 'With github: the GitHub repository to connect to instead of the origin, as owner/name.' },
         master: { type: 'string', description: 'Cloud only: initialize /opt/env dependencies from a published organization master sandbox (by ID or name).' },
+        empty: { type: 'boolean', description: 'Start with an empty /workspace (does not require a local Git repository when paired with master or parent).' },
+        parent: { ...refSchema, description: 'Create a child sandbox from an existing parent sandbox (cloud rtp-... ID or local sandbox name).' },
+        inherit: { type: 'string', description: 'With parent: comma-separated exact set of scopes to inherit (workspace, env, secrets, auth, or none). Defaults to "workspace,env" (or "env" with empty: true).' },
+        inherit_git: { type: 'string', enum: ['none', 'read', 'write'], description: 'With parent (cloud only): attenuated Git repository access inherited from parent. Defaults to "none".' },
+        parent_turn_id: { type: 'string', minLength: 1, maxLength: 80, description: 'With parent: optional parent trace/turn ID to link in lineage metadata.' },
         env_profile: { type: 'string', description: 'Cloud only: attach an encrypted organization env profile (by ID or name). Values are injected only at command/shell exec time and scrubbed from recorded traces.' },
         without_beta_credit: { type: 'boolean', description: "Create a regular sandbox, not the user's free beta sandbox. Only after the user agrees, when create_sandbox reported their free beta sandbox expired or already created." },
       },
@@ -165,18 +171,20 @@ const TOOLS = [
   },
   {
     name: 'branch_sandbox',
-    title: 'Branch a cloud sandbox',
-    description: 'Create an isolated child cloud sandbox branched from a parent sandbox. Clones /workspace (by default) and /opt/env via fast copy-on-write, starts with a clean /home/node (never copies parent credentials), and optionally inherits attenuated Git access (none, read, or write) or the parent env profile.',
+    title: 'Branch a sandbox',
+    description: 'Create an isolated child sandbox branched from a parent sandbox (cloud or local). Clones /workspace and /opt/env via fast copy-on-write, starts with a fresh /home/node by default, and optionally inherits allowlisted agent auth, attenuated Git access (cloud), or the parent env profile (cloud).',
     inputSchema: {
       type: 'object',
       properties: {
-        parent: idSchema,
+        parent: refSchema,
         name: { type: 'string', minLength: 1, maxLength: 100, description: 'Optional name for the child sandbox.' },
         size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'Cloud sandbox size (defaults to parent size).' },
         inherit_workspace: { type: 'boolean', description: 'Clone parent /workspace into the child. Defaults to true.' },
-        inherit_git: { type: 'string', enum: ['none', 'read', 'write'], description: 'Git repository access inherited from parent (attenuated; never escalates above parent). Defaults to "none".' },
-        inherit_env_profile: { type: 'boolean', description: 'Inherit the parent sandbox env profile (re-checked against caller RBAC). Defaults to false.' },
-        env_profile: { type: 'string', minLength: 1, maxLength: 80, description: 'Explicit org env profile (name or envp-... ID) to attach to the child.' },
+        inherit_env: { type: 'boolean', description: 'Clone parent /opt/env into the child when present. Defaults to true.' },
+        inherit_auth: { type: 'boolean', description: 'Copy allowlisted Claude/Codex login files only (cloud: parent owner only). Defaults to false.' },
+        inherit_git: { type: 'string', enum: ['none', 'read', 'write'], description: 'Cloud only: Git repository access inherited from parent (attenuated; never escalates above parent). Defaults to "none".' },
+        inherit_env_profile: { type: 'boolean', description: 'Cloud only: inherit the parent sandbox env profile (re-checked against caller RBAC). Defaults to false.' },
+        env_profile: { type: 'string', minLength: 1, maxLength: 80, description: 'Cloud only: explicit org env profile (name or envp-... ID) to attach to the child.' },
         parent_turn_id: { type: 'string', minLength: 1, maxLength: 80, description: 'Optional parent trace/turn ID to link in lineage metadata.' },
       },
       required: ['parent'],
@@ -267,13 +275,20 @@ function describe(box) {
   const created = typeof box.created === 'number' ? box.created * 1000 : Date.parse(box.created);
   const minutes = Number.isFinite(created) ? Math.round((Date.now() - created) / 60000) : null;
   const age = minutes === null ? '' : `, ${minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} h`} old`;
+  const tags = [];
+  if (box.parent_sandbox_id) tags.push(`from ${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}`);
+  if (box.master_name) tags.push(`master ${box.master_name}${box.master_version ? ` v${box.master_version}` : ''}`);
+  if (box.env_profile_name) tags.push(`env ${box.env_profile_name}`);
+  const meta = tags.length ? `  [${tags.join(' · ')}]` : '';
   const beta = box.beta ? `, free beta sandbox${betaEnds(box) ? ` until ${formatCreditDeadline(betaEnds(box))}` : ''}` : '';
-  return `${box.id}  ${box.status}  ${box.name}${age}${beta}`;
+  return `${box.id}  ${box.status}  ${box.name}${meta}${age}${beta}`;
 }
 
 function describeLocal(box) {
   const minutes = Math.round((Date.now() - Date.parse(box.created)) / 60000);
-  return `${box.name}  ${box.status}  local, ${minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} h`} old  (${box.id}, from ${box.root})`;
+  const lineage = box.parent_sandbox_id ? `, branched from ${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
+  const origin = box.root ? `, from ${box.root}` : '';
+  return `${box.name}  ${box.status}  local, ${minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} h`} old  (${box.id}${origin}${lineage})`;
 }
 
 async function listSandboxes() {
@@ -366,15 +381,49 @@ function githubTarget(root, wanted, named) {
   return { repo, ...(here.repo?.toLowerCase() === repo.toLowerCase() ? { commit: here.commit, ref: here.ref } : {}) };
 }
 
-async function createSandbox({ path, name, local = false, install_lima: installLima = false, connect = true, agent = 'claude',
-  github: wantGithub = false, github_repo: namedRepo, master, env_profile: envProfile, without_beta_credit: plain = false }, step) {
+async function createSandbox({ path, name, size, local = false, install_lima: installLima = false, connect = true, agent = 'claude',
+  github: wantGithub = false, github_repo: namedRepo, master, empty = false, parent, inherit,
+  inherit_git: inheritGit = 'none', parent_turn_id: parentTurnId, env_profile: envProfile,
+  without_beta_credit: plain = false }, step) {
   if (!AGENTS[agent]) throw new ToolError(`agent must be one of: ${Object.keys(AGENTS).join(', ')}.`);
+  if (parent) {
+    if (master) throw new ToolError('Pick one: parent or master.');
+    if (wantGithub || namedRepo !== undefined) throw new ToolError('Use inherit_git (not github/github_repo) when creating a child sandbox from parent.');
+    const isLocalParent = Boolean(local || isLocal(parent));
+    let scopes;
+    try {
+      scopes = parseInheritScopes({ inherit, empty, local: isLocalParent });
+    } catch (error) {
+      throw new ToolError(error.message);
+    }
+    return createChildSandbox({
+      parent, name, size, local: isLocalParent,
+      inheritWorkspace: scopes.workspace, inheritEnv: scopes.env,
+      inheritEnvProfile: scopes.secrets, inheritAuth: scopes.auth,
+      inheritGit, envProfile, parentTurnId, connect, agent,
+    });
+  }
+  if (inherit !== undefined || inheritGit !== 'none' || parentTurnId !== undefined) {
+    throw new ToolError('inherit, inherit_git, and parent_turn_id require parent.');
+  }
   if (local && (wantGithub || namedRepo !== undefined)) throw new ToolError('GitHub repositories connect to cloud sandboxes only; leave out github for a local sandbox.');
   if (local && master !== undefined && master !== '') throw new ToolError('Master sandboxes apply to cloud sandboxes only; leave out master for a local sandbox.');
   if (local && envProfile !== undefined && envProfile !== '') throw new ToolError('Env profiles apply to cloud sandboxes only; leave out env_profile for a local sandbox.');
-  const root = await projectRoot(path);
+  if (local && size !== undefined) throw new ToolError('size applies to cloud sandboxes only; leave out size for a local sandbox.');
+  if (empty && !master) throw new ToolError('empty: true requires master or parent.');
+
+  const root = empty ? null : await projectRoot(path);
   if (local) return createLocal(root, name, installLima, connect && agent, step);
-  const github = githubTarget(root, wantGithub, namedRepo);
+  const requestedSize = size ? validateSize(size) : null;
+  let github = null;
+  if (root) {
+    github = githubTarget(root, wantGithub, namedRepo);
+  } else if (wantGithub || namedRepo !== undefined) {
+    if (!wantGithub) throw new ToolError('github_repo goes with github: true.');
+    const repo = namedRepo ? githubRepo(namedRepo) : null;
+    if (!repo) throw new ToolError('With empty: true and github: true, pass github_repo as owner/name.');
+    github = { repo };
+  }
   await requireSignIn();
   const { plan } = plain ? { plan: 'none' } : await creditPlan();
   if (plan === 'expired') {
@@ -382,15 +431,19 @@ async function createSandbox({ path, name, local = false, install_lima: installL
       + 'Ask the user whether to create a regular sandbox instead; if they agree, call create_sandbox again with without_beta_credit: true.');
   }
   const useCredit = plan === 'use';
-  const { files, skipped, total } = listProject(root);
-  const listed = `Uploaded ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root}.`
-    + (skipped.length ? ` Not uploaded (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}.` : '');
-  step(`Packing ${files.length} files from ${root}`);
-  const archive = await packArchive(root, files);
+  let archive = null;
+  let listed = '';
+  if (root) {
+    const { files, skipped, total } = listProject(root);
+    listed = `Uploaded ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root}.`
+      + (skipped.length ? ` Not uploaded (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}.` : '');
+    step(`Packing ${files.length} files from ${root}`);
+    archive = await packArchive(root, files);
+  }
   step('Creating the sandbox');
   let box;
   try {
-    box = await upload(archive, name || basename(root), useCredit, null, envProfile || null, master || null);
+    box = await upload(archive, name || (root ? basename(root) : `${master}-sandbox`), useCredit, requestedSize, envProfile || null, master || null);
   } catch (error) {
     if (!useCredit || !isCreditRefusal(error)) throw error;
     throw new ToolError(`No sandbox was created: the user's free beta sandbox ${error.status === 410 ? 'expired before it was created' : 'was already created'}. `
@@ -411,6 +464,8 @@ async function createSandbox({ path, name, local = false, install_lima: installL
   const lines = [
     `Sandbox ${box.id} is running.`,
     listed,
+    box.master_name ? `Master environment: ${box.master_name}${box.master_version ? ` v${box.master_version}` : ''}.` : '',
+    box.env_profile_name ? `Env profile: ${box.env_profile_name}.` : '',
     connected,
     box.credit_applied ? `This is the user's free beta sandbox${betaEnds(box) ? `, until ${formatCreditDeadline(betaEnds(box))}` : ''}.` : '',
     'The first time, Claude Code (or Codex) asks the user to sign in inside the sandbox with their own account.',
@@ -665,17 +720,40 @@ async function cancelCommand({ id, command_id: commandId }) {
   return report(await commandCall('POST', id, `/${commandId}/cancel`, { body: '{}', headers: { 'content-type': 'application/json' } }));
 }
 
-async function branchSandbox({ parent, name, size, inherit_workspace: inheritWorkspace = true,
-  inherit_git: inheritGit = 'none', inherit_env_profile: inheritEnvProfile = false,
-  env_profile: envProfile, parent_turn_id: parentTurnId }) {
-  cloudOnly(parent); checkId(parent);
+async function createChildSandbox({ parent, name, size, local = false, inheritWorkspace = true, inheritEnv = true,
+  inheritGit = 'none', inheritEnvProfile = false, inheritAuth = false,
+  envProfile, parentTurnId, connect = false, agent = 'claude' }) {
+  const isLocalParent = Boolean(local || isLocal(parent));
+  if (isLocalParent) {
+    if (inheritGit && inheritGit !== 'none') throw new ToolError('inherit_git applies to cloud sandboxes only.');
+    if (inheritEnvProfile || envProfile) throw new ToolError('Env profiles apply to cloud sandboxes only.');
+    if (size) throw new ToolError('size applies to cloud sandboxes only.');
+    const scopes = [];
+    if (inheritWorkspace) scopes.push('workspace');
+    if (inheritEnv) scopes.push('env');
+    if (inheritAuth) scopes.push('auth');
+    const inheritFlag = scopes.length ? scopes.join(',') : 'none';
+    const args = ['sandbox', 'create', '--from', localName(parent), '--local', '--inherit', inheritFlag];
+    if (name) args.push('--name', name);
+    if (parentTurnId) args.push('--parent-turn', parentTurnId);
+    const result = await localAction(args, name || `${localName(parent)}-branch`, 'branch');
+    const childBox = localSandboxes().sandboxes.find((b) => (name ? b.name === name : b.parent_sandbox_name === localName(parent)));
+    if (connect && childBox) {
+      const opened = openSandbox(childBox.name, { agent });
+      return text(`${result.content[0].text}\n\n${opened.message}`, { sandbox: childBox, local: true, parent_sandbox_id: childBox.parent_sandbox_id, connect: `raytrace connect ${childBox.name} --${agent}` });
+    }
+    return childBox ? text(result.content[0].text, { sandbox: childBox, local: true, parent_sandbox_id: childBox.parent_sandbox_id, connect: `raytrace connect ${childBox.name}` }) : result;
+  }
+  cloudId(parent);
   await requireSignIn();
   const payload = {
     ...(name ? { name } : {}),
     ...(size ? { size } : {}),
     inherit_workspace: inheritWorkspace,
+    inherit_env: inheritEnv,
     inherit_git: inheritGit,
     inherit_env_profile: inheritEnvProfile,
+    inherit_auth: inheritAuth,
     ...(envProfile ? { env_profile: envProfile } : {}),
     ...(parentTurnId ? { parent_turn_id: parentTurnId } : {}),
   };
@@ -685,8 +763,25 @@ async function branchSandbox({ parent, name, size, inherit_workspace: inheritWor
   } catch (error) {
     throw new ToolError(error.message);
   }
-  return text(`Branched sandbox ${child.id} (${child.name || 'child'}) from ${parent}. Connect: raytrace connect ${child.id}`,
+  const lines = [
+    `Branched sandbox ${child.id} (${child.name || 'child'}) from ${parent}.`,
+    child.parent_turn_id ? `Parent turn: ${child.parent_turn_id}` : '',
+    connect ? openSandbox(child.id, { agent }).message : `Connect: raytrace connect ${child.id}`,
+  ];
+  return text(lines.filter(Boolean).join('\n'),
     { sandbox: child, parent_sandbox_id: parent, connect: `raytrace connect ${child.id}` });
+}
+
+async function branchSandbox({ parent, name, size, inherit_workspace: inheritWorkspace = true,
+  inherit_env: inheritEnv = true, inherit_auth: inheritAuth = false,
+  inherit_git: inheritGit = 'none', inherit_env_profile: inheritEnvProfile = false,
+  env_profile: envProfile, parent_turn_id: parentTurnId }) {
+  return createChildSandbox({
+    parent, name, size,
+    inheritWorkspace, inheritEnv, inheritAuth,
+    inheritGit, inheritEnvProfile, envProfile, parentTurnId,
+    connect: false,
+  });
 }
 
 const HANDLERS = {

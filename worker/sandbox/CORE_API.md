@@ -21,9 +21,11 @@ Raise a constant when a consumer would notice the change. The two are separate:
 compatible evidence does not mean compatible functions, and the reverse is also
 true. **v1 is the behaviour as of this file's introduction, written down.**
 
-## `core.mechanics` (`CORE_API` 1)
+## `core.mechanics` (`CORE_API` 2)
 
-Sandbox ids are `rtp-<32 hex>` (project) and `rtf-<32 hex>` (Playground fork).
+Sandbox ids are `rtp-<32 hex>` (project or interactive child sandbox) and
+`rtf-<32 hex>` (Playground replay). Core actions `branch`, `exec`, `stop`,
+`delete`, and `collect-snapshots` accept both `rtp-*` and `rtf-*` IDs.
 Unless noted, a function raises `ValueError` on bad input and
 `subprocess.CalledProcessError` when Docker fails.
 
@@ -81,7 +83,7 @@ Unless noted, a function raises `ValueError` on bad input and
   It then calls every function registered with `register_delete_cleanup(fn)`,
   as `fn(sid)`.
 - `listing()`: every managed container, as
-  `{id, container_id, status, created, persistent_volumes, size_bytes, fork_of, release, image}`.
+  `{id, container_id, status, created, persistent_volumes, has_env, size_bytes, fork_of, parent, release, image}`.
 - `remember(name)`: tells the fact engine which container is which sandbox.
 - `predates_collector(state)`.
 
@@ -98,26 +100,43 @@ Unless noted, a function raises `ValueError` on bad input and
   `/home/node/<folder>/<name>`, owned by the agent user (folders 0700, files 0600).
 - `write_as_root(container, path, bytes)`, `as_node(container, *command, data=None, check=True)`.
 
-### Files, forks, snapshots, evidence
+### Branching, execution, guardrails, snapshots, evidence
+- `branch(parent_sid, child_sid, *, limits=None, expect_release=None, workspace_mode='live', inherit_env=True, auth_mode='fresh', copy_sandbox_token=False, commit=None, session=None, transcript=None, files=None, delete=None, hook=None, guardrails_data=None, start_child=None)`:
+  unified child sandbox creation for both interactive children (`rtp-*`, labelled `io.raytace.parent=<parent>`)
+  and Playground replays (`rtf-*`, labelled `io.raytace.fork-of=<parent>`).
+  - `workspace_mode`: `'live'` (two-pass reflink clone), `'snapshot'` (`git archive` of `commit`), or `'empty'`.
+  - `inherit_env`: reflink clones `<parent>-env` when present.
+  - `auth_mode`: `'fresh'` (empty `/home/node`) or `'owner_session'` (copies only `AUTH_ALLOWLIST`:
+    `.claude/.credentials.json`, `.claude.json`, `.claude/settings.json`, `.raytace-codex/config.toml`).
+  - `copy_sandbox_token`: separate internal opt-in copying `.raytace/sandbox-token` for Playground attribution (never part of `AUTH_ALLOWLIST`).
+  - Carries over parent guardrails (`restricted`, `watched`, `blocked`) whenever `workspace_mode != 'empty'`,
+    applied after host-supplied `files`/`delete` overrides.
+  - Returns `{container_id, parent_id, child_id, has_env, auth_files, pause_ms}`.
+- `exec_in_sandbox(sid, request, env_file=None)`: generic bounded execution inside `rtp-*` or `rtf-*`
+  as uid `1000` under `timeout -k 5 <timeout_seconds>` (stdin closed).
+  - Request: `{argv, cwd='/workspace', timeout_seconds=600, mode='stream'|'capture', max_output_bytes=20000}`.
+  - `mode='stream'` streams stdout and returns the container exit code; `mode='capture'` returns `{exit_code, timed_out, output}`.
+- `collect_snapshots(child_sid, original, parent_sid=None)`: verifies the child's
+  `io.raytace.fork-of` (or `io.raytace.parent`) label matches `parent_sid` (when given),
+  bundles its `snapshots.git` into the parent under `refs/forks/<child-id>/*`, and returns `{final, changes}`.
 - `guardrails(sid, state, restricted=None, watched=None, blocked=None)` and
   `set_guardrails(sid, state, request)`: restricted, watched and blocked lists.
   Returns `{hook, read_only, restricted, watched, missing}`.
-- `fork_action(action, fork, forget=False, credentials=None)`: handles
-  `fork-create | fork-run | fork-check | fork-collect | fork-stop | fork-delete`.
-  - `credentials` is the caller's policy for copying the parent's sign-ins into
-    a fork: a function of the request.
-  - When it is `None`, sign-ins are copied unless the request says
-    `credentials: false`.
 - `snapshot_read(project)` and `read_snapshot(project, running)`.
 - `evidence(container, forget=False)` and
   `activity(container, since_ms=0, until_ms=0)`.
 
 ### Command line
-`main(extra_actions=None, fork_credentials=None, argv=None)` is
+`main(extra_actions=None, branch_auth_policy=None, argv=None)` is
 `projects.py <action> [id] [--archive] [--confirm] [--release] [--since] [--until] [--forget-evidence] [--agent]`.
 
 - `extra_actions` maps a name to `fn(opts, state)`. `state` is the sandbox's
   `docker inspect`, or `None` when the action has no id.
+- `branch_auth_policy` is an optional callback `fn(request_dict)` governing
+  `auth_mode` and `copy_sandbox_token` for the `branch` CLI action.
+- Legacy `fork-create`, `fork-run`, `fork-check`, `fork-collect`, `fork-stop`,
+  and `fork-delete` actions are removed in `CORE_API = 2`; replaced by `branch`,
+  `exec`, `collect-snapshots`, `stop`, and `delete`.
 - `version` prints `{core, core_api, evidence_schema, release, image}`, read from
   what is installed.
 

@@ -2,9 +2,10 @@
 
 A cloud sandbox is the same isolated copy of your project, on RayTrace's
 servers, with sessions recorded for your organization at
-**[app.raytracer.si](https://app.raytracer.si)**. This is a preview. The
+**[app.raytracer.si](https://app.raytracer.si)**. The
 [README](../README.md#cloud-sandboxes) has the short setup. This page covers
-what is uploaded, limits, beta invites, and what happens when you are done.
+what is uploaded, Master Sandboxes, Encrypted Env Profiles, Child Sandboxes,
+limits, GitHub access, and what happens when you are done.
 
 ```sh
 npm install -g @raytrace-cli/cli
@@ -40,6 +41,12 @@ keys (`.pem`, `.key`, `.p12`, `.pfx`) and common credential files (`.npmrc`,
 `raytrace sandbox stop` keeps the files. `raytrace sandbox destroy` deletes them
 and any sign-in made inside, along with the recorded traces. To keep the traces,
 use `--keep-traces` (paid plans).
+
+## Master Sandboxes, Env Profiles & Child Sandboxes
+
+- **Master Sandboxes (`raytrace master`):** Org admins create reusable `/opt/env` dependency snapshots (`raytrace master create <name>`, install toolchains into `/opt/env`, then `raytrace master publish <name>`). Any org member can launch a pre-loaded sandbox in `<1s` via copy-on-write with `raytrace sandbox create --from-master <name>` (or `--empty` without a local Git repo), inspect versions with `raytrace master inspect <name>`, and roll back with `raytrace master rollback <name> <version>`.
+- **Encrypted Env Profiles (`raytrace env-profile`):** Org-scoped secrets encrypted at rest with AES-256-GCM, injected at exec time only (never persisted to images or `docker inspect`), and scrubbed (`[REDACTED:env:<KEY>]`) from traces and output. Manage with `raytrace env-profile list|create|update|delete` and attach via `--env-profile <name>` or `raytrace sandbox env-profile`.
+- **Child Sandboxes (`raytrace sandbox create --from <parent-id>`):** Derive an isolated child sandbox from any parent (cloud or `--local`) via fast copy-on-write reflink. Control inheritance explicitly with `--inherit <scopes>` (exact comma-separated set of `workspace`, `env`, `secrets`, `auth`, or `none`; defaults to `workspace,env`), plus attenuated `--inherit-git none|read|write` on cloud. Parent file guardrails and blocked commands carry over automatically when inheriting `workspace`.
 
 ## Connect GitHub
 
@@ -77,7 +84,8 @@ To change what a sandbox may open:
 
 ```sh
 raytrace sandbox repos <id>                          # list
-raytrace sandbox repos <id> --add acme/lib           # attach (the App must be on it)
+raytrace sandbox repos <id> --add acme/lib           # attach read/write (the App must be on it)
+raytrace sandbox repos <id> --add acme/docs:read     # attach read-only (push blocked)
 raytrace sandbox repos <id> --remove acme/lib        # take off; it stops working within a minute
 raytrace sandbox repos <id> --add acme/app --connect # attach and make /workspace a clone of it
 ```

@@ -25,14 +25,14 @@ const state = JSON.parse(fs.readFileSync(file, 'utf8'));
 const [action, id] = process.argv.slice(process.argv.indexOf('/opt/raytace/projects.py') + 1);
 state.calls.push([action, id]);
 fs.writeFileSync(file, JSON.stringify(state));
-if (action === 'fork-stop' && state.stopDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.stopDelayMs);
+if (action === 'stop' && state.stopDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.stopDelayMs);
 let code = 0;
-if (action === 'fork-stop') {
+if (action === 'stop') {
   const box = state.boxes.find((box) => box.id === id);
   if (!box || state.failStop.includes(id)) code = 1;
   else box.running = false;
 } else if (action === 'list' && state.failList) code = 1;
-else if (action === 'fork-delete') throw new Error('Recovery must retain recent fork data');
+else if (action === 'delete') throw new Error('Recovery must retain recent fork data');
 fs.writeFileSync(file, JSON.stringify(state));
 if (code) console.error('Simulated unavailable worker or absent container');
 else console.log(JSON.stringify(action === 'list' ? state.boxes : {}));
@@ -62,7 +62,7 @@ test('recovery stops each known active fork before saving it interrupted, retain
   await playground.recover();
   const state = await host();
   assert.equal(state.boxes.every((box) => !box.running), true);
-  assert.deepEqual(state.calls, records.map((record) => ['fork-stop', record.id]));
+  assert.deepEqual(state.calls, records.map((record) => ['stop', record.id]));
   assert.equal(saves.length, 4);
   for (const record of records) {
     assert.equal(playground.get(record.id).status, 'interrupted');
@@ -104,7 +104,7 @@ test('a creating job confirmed absent does not permanently block new runs', asyn
   await playground.recover();
   assert.equal(playground.get(record.id).status, 'interrupted');
   assert.equal(playground.get(record.id).recovery_stop_pending, undefined);
-  assert.deepEqual((await host()).calls, [['fork-stop', record.id], ['list', null]]);
+  assert.deepEqual((await host()).calls, [['stop', record.id], ['list', null]]);
   assert.equal((await host()).boxes[0].running, true);
 });
 

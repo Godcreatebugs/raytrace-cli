@@ -93,6 +93,47 @@ async function resolveProfileId(ref) {
   return match.id;
 }
 
+export async function updateEnvProfile(ref, flags = {}) {
+  const usage = 'Usage: raytrace env-profile update <id-or-name> [--set KEY=VALUE ...] [--unset KEY ...] [--from-file <path>] [--description <text>] [--admin-only | --member-usable]';
+  if (!ref) {
+    const err = new Error(usage);
+    err.exitCode = 2;
+    throw err;
+  }
+  if (flags['admin-only'] && flags['member-usable']) {
+    const err = new Error('Pick one: --admin-only or --member-usable.');
+    err.exitCode = 2;
+    throw err;
+  }
+  let setVars = {};
+  if (flags['from-file']) {
+    setVars = { ...setVars, ...parseEnvFile(readFileSync(flags['from-file'], 'utf8')) };
+  }
+  if (flags.set?.length) {
+    setVars = { ...setVars, ...parseVarPairs(flags.set) };
+  }
+  const unsetKeys = (flags.unset || []).map((k) => String(k).trim()).filter(Boolean);
+  const body = {};
+  if (Object.keys(setVars).length) body.set = setVars;
+  if (unsetKeys.length) body.unset = unsetKeys;
+  if (flags.description !== undefined) body.description = flags.description;
+  if (flags['admin-only']) body.member_usable = false;
+  else if (flags['member-usable']) body.member_usable = true;
+  if (!Object.keys(body).length) {
+    const err = new Error(`Nothing to update.\n${usage}`);
+    err.exitCode = 2;
+    throw err;
+  }
+  const id = await resolveProfileId(ref);
+  const updated = await call('PUT', `/v1/env-profiles/${id}`, {
+    headers: JSON_HEADERS,
+    body: JSON.stringify(body),
+  });
+  const access = updated.member_usable ? 'members' : 'admins-only';
+  say(`Updated env profile ${updated.name} (${updated.id}): ${updated.key_count} var${updated.key_count === 1 ? '' : 's'} · ${access}.`);
+  say('Changes take effect immediately for new shells and commands.');
+}
+
 export async function deleteEnvProfile(ref, flags = {}) {
   if (!ref) throw new Error('Usage: raytrace env-profile delete <id-or-name> [--yes]');
   const id = await resolveProfileId(ref);

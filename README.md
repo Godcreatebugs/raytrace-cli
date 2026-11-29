@@ -246,7 +246,7 @@ OpenRouter key, is in [docs/dashboard.md](docs/dashboard.md).
 
 A cloud sandbox is the same isolated copy of your project, on RayTrace's
 servers, with sessions recorded for your organization at
-**[app.raytracer.si](https://app.raytracer.si)**. This is a preview.
+**[app.raytracer.si](https://app.raytracer.si)**.
 
 ```sh
 npm install -g @raytrace-cli/cli
@@ -267,13 +267,19 @@ The upload is the files Git would track (including new files it doesn't ignore),
 files, private keys and common credential files. Check for secrets inside other
 files before you upload.
 
+Team and workflow features in RayTrace Cloud:
+
+- **Master Sandboxes (`raytrace master`):** Org admins pre-install reusable toolchains into `/opt/env` (`raytrace master create <name>` → `raytrace master publish <name>`) and roll back versions anytime (`raytrace master rollback <name> <version>`). Team members spin up pre-loaded sandboxes in `<1s` via copy-on-write with `raytrace sandbox create --from-master <name>` (or `--empty` without a local Git repo).
+- **Encrypted Env Profiles (`raytrace env-profile`):** Org-scoped secrets encrypted at rest with AES-256-GCM, injected at exec time only (never persisted to images or `docker inspect`), and automatically scrubbed (`[REDACTED:env:<KEY>]`) from recorded traces and command output.
+- **Child Sandboxes (`raytrace sandbox create --from <parent-id>`):** Branch an isolated child sandbox from any parent (cloud or `--local`) via fast copy-on-write reflink, with explicit `--inherit <scopes>` (`workspace`, `env`, `secrets`, `auth`, or `none`) and attenuated `--inherit-git none|read|write` on cloud. Parent file guardrails and blocked commands carry over automatically.
+
 To let the agent in it fetch and push your GitHub repository (to its own
 `raytrace/...` branches only, with no GitHub key in the sandbox), use
 `raytrace sandbox create --connect`; an org admin connects GitHub once first.
 See [Connect GitHub](docs/cloud.md#connect-github).
 
-Limits, beta invites, and what happens when you destroy a cloud sandbox are in
-[docs/cloud.md](docs/cloud.md).
+Limits, Master Sandboxes, Env Profiles, and what happens when you destroy a
+cloud sandbox are in [docs/cloud.md](docs/cloud.md).
 
 ---
 
@@ -290,7 +296,7 @@ trace, are in [skills/](skills/README.md).
 
 ## Contributing
 
-The project is MIT licensed and still early. Useful places to help right now:
+The project is MIT licensed. Useful places to help right now:
 
 - Windows is experimental (Lima isn't downloaded there yet)
 - Codex prompts don't appear on the Prompts page yet (commands and file/network
@@ -352,7 +358,6 @@ Other known limits:
 - **Windows** is experimental; RayTrace doesn't download Lima there.
 - In local sandboxes, **Codex** prompts don't reach the Prompts page yet.
   Commands, file changes and network connections are already recorded.
-- **Cloud sandboxes** are a preview.
 
 ## Privacy
 

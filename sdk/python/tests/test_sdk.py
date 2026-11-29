@@ -116,6 +116,23 @@ class PythonSdkTests(unittest.TestCase):
             member_rt.masters.setup_sandbox(mid)
         self.assertEqual(c2.exception.status, 404)
 
+    def test_master_update_and_rollback(self):
+        import json
+        mid = 'mst-' + 'e' * 32
+        seen = {}
+
+        def transport(method, url, _h, body):
+            if method == 'PUT' and url.endswith(f'/v1/masters/{mid}'):
+                seen['payload'] = json.loads(body.decode('utf-8'))
+                return 200, {'id': mid, 'name': 'py-ml', **seen['payload']}
+            return 404, {'error': f'unexpected {method} {url}'}
+
+        rt = RayTrace(api_key='rtk_test', transport=transport)
+        updated = rt.masters.update(mid, active_version=1, setup_script='pip install numpy')
+        self.assertEqual(seen['payload'], {'active_version': 1, 'setup_script': 'pip install numpy'})
+        self.assertEqual(updated['active_version'], 1)
+        self.assertEqual(updated['setup_script'], 'pip install numpy')
+
 
 if __name__ == '__main__':
     unittest.main()
