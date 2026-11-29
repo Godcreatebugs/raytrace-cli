@@ -261,6 +261,8 @@ export class RayTrace {
   readonly masters: {
     list(): Promise<MasterSandboxSummary[]>;
     get(id: string): Promise<MasterSandboxSummary & { versions?: MasterSnapshotSummary[] }>;
+    /** Returns a Sandbox handle for this master's setup sandbox (org admins only). */
+    setupSandbox(id: string): Promise<Sandbox>;
     create(options: { name: string; description?: string; size?: SandboxSize; defaultEnvProfile?: string; setupScript?: string }): Promise<MasterSandboxSummary>;
     publish(id: string, options?: { wait?: boolean; pollIntervalMs?: number }): Promise<MasterSnapshotSummary>;
     getVersion(id: string, version: number): Promise<MasterSnapshotSummary>;

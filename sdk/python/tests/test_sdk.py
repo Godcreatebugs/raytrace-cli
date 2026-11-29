@@ -71,6 +71,51 @@ class PythonSdkTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 'insufficient_balance')
         self.assertEqual(ctx.exception.topup_url, 'https://raytracer.si/account.html')
 
+    def test_master_setup_sandbox_resolution(self):
+        mid = 'mst-' + 'c' * 32
+        setup_id = 'rtp-' + 'd' * 32
+
+        def admin_transport(method, url, _h, _b):
+            if method == 'GET' and url.endswith('/v1/sandboxes'):
+                return 200, []
+            if method == 'GET' and url.endswith('/v1/masters'):
+                return 200, {'masters': [{'id': mid, 'name': 'py-ml', 'setup_sandbox_id': setup_id, 'created': 1000}]}
+            if method == 'GET' and url.endswith(f'/v1/masters/{mid}'):
+                return 200, {'id': mid, 'name': 'py-ml', 'setup_sandbox_id': setup_id, 'created': 1000}
+            if method == 'POST' and url.endswith(f'/v1/sandboxes/{setup_id}/commands'):
+                return 202, {'command_id': 'cmd-9', 'state': 'completed', 'exit_code': 0, 'stdout': 'ok\n', 'stderr': ''}
+            return 404, {'error': f'unexpected {method} {url}'}
+
+        rt = RayTrace(api_key='rtk_test', transport=admin_transport)
+        via_get = rt.sandboxes.get(setup_id)
+        self.assertEqual(via_get.id, setup_id)
+        self.assertEqual(via_get.info['master_id'], mid)
+        res = via_get.exec('pip install requests', poll_interval=0)
+        self.assertEqual(res.exit_code, 0)
+        self.assertEqual(res.stdout, 'ok\n')
+
+        via_master = rt.masters.setup_sandbox(mid)
+        self.assertEqual(via_master.id, setup_id)
+        self.assertEqual(via_master.info['master_name'], 'py-ml')
+
+        # Non-admin member: setup_sandbox_id omitted by server -> 404
+        def member_transport(method, url, _h, _b):
+            if method == 'GET' and url.endswith('/v1/sandboxes'):
+                return 200, []
+            if method == 'GET' and url.endswith('/v1/masters'):
+                return 200, {'masters': [{'id': mid, 'name': 'py-ml', 'created': 1000}]}
+            if method == 'GET' and url.endswith(f'/v1/masters/{mid}'):
+                return 200, {'id': mid, 'name': 'py-ml', 'created': 1000}
+            return 404, {'error': f'unexpected {method} {url}'}
+
+        member_rt = RayTrace(api_key='member_tok', transport=member_transport)
+        with self.assertRaises(RayTraceError) as c1:
+            member_rt.sandboxes.get(setup_id)
+        self.assertEqual(c1.exception.status, 404)
+        with self.assertRaises(RayTraceError) as c2:
+            member_rt.masters.setup_sandbox(mid)
+        self.assertEqual(c2.exception.status, 404)
+
 
 if __name__ == '__main__':
     unittest.main()

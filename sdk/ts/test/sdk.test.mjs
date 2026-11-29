@@ -91,3 +91,36 @@ test('typed RayTraceError exposes status, code, and topupUrl on 402', async () =
   );
   assert.ok(buildTarGz({ 'a.txt': 'hello' }).length > 20);
 });
+
+test('sandboxes.get and masters.setupSandbox resolve master setup sandboxes for admins', async () => {
+  const mid = 'mst-' + 'c'.repeat(32);
+  const setupId = 'rtp-' + 'd'.repeat(32);
+  const fetchImpl = mockFetch({
+    'GET /v1/sandboxes': { status: 200, body: [] },
+    'GET /v1/masters': { status: 200, body: { masters: [{ id: mid, name: 'py-ml', setup_sandbox_id: setupId, created: 1000 }] } },
+    [`GET /v1/masters/${mid}`]: { status: 200, body: { id: mid, name: 'py-ml', setup_sandbox_id: setupId, created: 1000 } },
+    [`POST /v1/sandboxes/${setupId}/commands`]: { status: 202, body: { command_id: 'cmd-9', state: 'completed', exit_code: 0, stdout: 'installed\n', stderr: '' } },
+  });
+  const rt = new RayTrace({ apiKey: 'rtk_testkey', fetchImpl });
+
+  const viaGet = await rt.sandboxes.get(setupId);
+  assert.equal(viaGet.id, setupId);
+  assert.equal(viaGet.info.master_id, mid);
+  const execRes = await viaGet.exec('pip install requests', { pollIntervalMs: 1 });
+  assert.equal(execRes.exitCode, 0);
+  assert.equal(execRes.stdout, 'installed\n');
+
+  const viaMaster = await rt.masters.setupSandbox(mid);
+  assert.equal(viaMaster.id, setupId);
+  assert.equal(viaMaster.info.master_name, 'py-ml');
+
+  // Non-admin member: setup_sandbox_id omitted by server -> 404
+  const memberFetch = mockFetch({
+    'GET /v1/sandboxes': { status: 200, body: [] },
+    'GET /v1/masters': { status: 200, body: { masters: [{ id: mid, name: 'py-ml', created: 1000 }] } },
+    [`GET /v1/masters/${mid}`]: { status: 200, body: { id: mid, name: 'py-ml', created: 1000 } },
+  });
+  const memberRt = new RayTrace({ apiKey: 'member_tok', fetchImpl: memberFetch });
+  await assert.rejects(() => memberRt.sandboxes.get(setupId), err => err instanceof RayTraceError && err.status === 404);
+  await assert.rejects(() => memberRt.masters.setupSandbox(mid), err => err instanceof RayTraceError && err.status === 404);
+});

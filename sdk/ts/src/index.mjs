@@ -186,6 +186,18 @@ export class Sandbox {
   }
 }
 
+function masterSetupSandbox(client, master) {
+  return new Sandbox(client, {
+    id: master.setup_sandbox_id,
+    name: `Master setup: ${master.name}`,
+    status: 'running',
+    size: 'small',
+    created: master.created,
+    master_id: master.id,
+    master_name: master.name,
+  });
+}
+
 class SandboxesResource {
   constructor(client) {
     this._client = client;
@@ -199,8 +211,17 @@ class SandboxesResource {
   async get(id) {
     const all = await this.list();
     const found = all.find(sb => sb.id === id);
-    if (!found) throw new RayTraceError(`Sandbox not found: ${id}`, { status: 404 });
-    return found;
+    if (found) return found;
+    // Master setup sandboxes are intentionally hidden from GET /v1/sandboxes;
+    // org admins can still resolve them via GET /v1/masters.
+    try {
+      const { data } = await this._client.request('GET', '/v1/masters');
+      const master = (data?.masters || []).find(m => m.setup_sandbox_id === id);
+      if (master) return masterSetupSandbox(this._client, master);
+    } catch (err) {
+      if (!(err instanceof RayTraceError) || (err.status !== 403 && err.status !== 404)) throw err;
+    }
+    throw new RayTraceError(`Sandbox not found: ${id}`, { status: 404 });
   }
 
   async create({ name = undefined, size = 'small', archive = undefined, files = undefined, dir = undefined, repo = undefined, ref = undefined, connect = false, master = undefined, envProfile = undefined, idempotencyKey = undefined } = {}) {
@@ -355,6 +376,14 @@ class MastersResource {
   async get(id) {
     const { data } = await this._client.request('GET', `/v1/masters/${encodeURIComponent(id)}`);
     return data;
+  }
+
+  async setupSandbox(id) {
+    const master = await this.get(id);
+    if (!master?.setup_sandbox_id) {
+      throw new RayTraceError(`Master sandbox "${master?.name || id}" has no accessible setup sandbox`, { status: 404 });
+    }
+    return masterSetupSandbox(this._client, master);
   }
 
   async create({ name, description = '', size = 'small', defaultEnvProfile = undefined, setupScript = undefined }) {

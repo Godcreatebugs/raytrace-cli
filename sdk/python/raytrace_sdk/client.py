@@ -435,6 +435,18 @@ def _build_multipart_sandbox_body(metadata: dict[str, Any], archive: bytes) -> t
     return f'multipart/form-data; boundary={boundary}', b''.join(parts)
 
 
+def _master_setup_sandbox(transport: _Transport, master: Mapping[str, Any]) -> Sandbox:
+    return Sandbox(transport, {
+        'id': master['setup_sandbox_id'],
+        'name': f"Master setup: {master.get('name') or master.get('id')}",
+        'status': 'running',
+        'size': 'small',
+        'created': master.get('created'),
+        'master_id': master.get('id'),
+        'master_name': master.get('name'),
+    })
+
+
 class _SandboxesResource:
     def __init__(self, transport: _Transport):
         self._t = transport
@@ -447,6 +459,16 @@ class _SandboxesResource:
         for sb in self.list():
             if sb.id == sandbox_id:
                 return sb
+        # Master setup sandboxes are hidden from GET /v1/sandboxes; org admins
+        # can still resolve them via GET /v1/masters.
+        try:
+            _, data = self._t.request('GET', '/v1/masters')
+            for master in (data or {}).get('masters') or []:
+                if master.get('setup_sandbox_id') == sandbox_id:
+                    return _master_setup_sandbox(self._t, master)
+        except RayTraceError as err:
+            if err.status not in (403, 404):
+                raise
         raise RayTraceError(f'Sandbox not found: {sandbox_id}', status=404)
 
     def create(self, *, name: str | None = None, size: str = 'small', archive: bytes | None = None,
@@ -620,6 +642,14 @@ class _MastersResource:
     def get(self, master_id: str) -> dict[str, Any]:
         _, data = self._t.request('GET', f'/v1/masters/{urllib.parse.quote(master_id)}')
         return data
+
+    def setup_sandbox(self, master_id: str) -> Sandbox:
+        """Returns a Sandbox handle for this master's setup sandbox (org admins only)."""
+        master = self.get(master_id)
+        if not isinstance(master, dict) or not master.get('setup_sandbox_id'):
+            label = (master or {}).get('name') or master_id if isinstance(master, dict) else master_id
+            raise RayTraceError(f'Master sandbox "{label}" has no accessible setup sandbox', status=404)
+        return _master_setup_sandbox(self._t, master)
 
     def create(self, name: str, *, description: str = '', size: str = 'small',
                default_env_profile: str | None = None, setup_script: str | None = None) -> dict[str, Any]:
