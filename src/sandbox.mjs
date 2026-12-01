@@ -8,6 +8,7 @@
 // that records its Claude Code sessions. Requests carry your `raytrace auth
 // login` token; RAYTRACE_API_KEY overrides it for a server running without
 // accounts (development).
+import { describeModel, modelFields, modelHeaders } from './models.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lstatSync } from 'node:fs';
@@ -151,7 +152,7 @@ export function checkId(id) {
   return id;
 }
 
-async function pickId(id) {
+export async function pickId(id) {
   if (id) return checkId(id);
   const live = await liveSandboxes();
   if (live.length === 1) return live[0].id;
@@ -246,7 +247,7 @@ export function buildMultipartUpload(metadata, archive) {
 
 /** Create a cloud sandbox from a packed project (or empty JSON body when `archive` is null
  * and `master` is provided). A credit refusal comes back as an ApiError. */
-export function upload(archive, name, useCredit, size = null, envProfile = null, master = null) {
+export function upload(archive, name, useCredit, size = null, envProfile = null, master = null, model = {}) {
   const cleanName = name.replace(/[^A-Za-z0-9._ -]/g, '-').slice(0, 100);
   if (!archive) {
     const metadata = {
@@ -255,6 +256,7 @@ export function upload(archive, name, useCredit, size = null, envProfile = null,
       ...(master ? { master } : {}),
       ...(envProfile ? { env_profile: envProfile } : {}),
       ...(useCredit ? { beta_credit: true } : {}),
+      ...model,
     };
     return call('POST', '/v1/sandboxes', { body: JSON.stringify(metadata), headers: JSON_HEADERS });
   }
@@ -265,11 +267,12 @@ export function upload(archive, name, useCredit, size = null, envProfile = null,
       ...(master ? { master } : {}),
       ...(envProfile ? { env_profile: envProfile } : {}),
       ...(useCredit ? { beta_credit: true } : {}),
+      ...model,
     };
     const { contentType, body } = buildMultipartUpload(metadata, archive);
     return call('POST', '/v1/sandboxes', { body, headers: { 'content-type': contentType } });
   }
-  const headers = { 'content-type': 'application/gzip', 'x-raytrace-name': cleanName };
+  const headers = { 'content-type': 'application/gzip', 'x-raytrace-name': cleanName, ...modelHeaders(model) };
   if (size) headers['x-raytrace-size'] = size;
   if (useCredit) headers['x-raytrace-beta-credit'] = '1';
   return call('POST', '/v1/sandboxes', { body: archive, headers });
@@ -421,6 +424,10 @@ const GIT_INHERIT_MODES = ['none', 'read', 'write'];
 async function createFromParent(parentRef, flags = {}) {
   const isLocalBranch = Boolean(flags.local || local.isLocal(parentRef));
   const scopes = parseInheritScopes({ inherit: flags.inherit, empty: Boolean(flags.empty), local: isLocalBranch });
+  const model = modelFields(flags, { branch: true });
+  if (isLocalBranch && Object.keys(model).length) {
+    throw new UsageError('RayTrace models run in cloud sandboxes only: omit --model, --model-policy and --max-model-spend with --local.');
+  }
   if (isLocalBranch) {
     if (flags['inherit-git'] && String(flags['inherit-git']).trim().toLowerCase() !== 'none') {
       throw new UsageError('--inherit-git applies to cloud sandboxes only.');
@@ -456,6 +463,7 @@ async function createFromParent(parentRef, flags = {}) {
     inherit_git: gitMode,
     ...(flags['env-profile'] ? { env_profile: flags['env-profile'] } : {}),
     ...(flags['parent-turn'] ? { parent_turn_id: flags['parent-turn'] } : {}),
+    ...model,
   };
   say(`Creating child sandbox from ${targetId}...`);
   let child;
@@ -474,6 +482,7 @@ async function createFromParent(parentRef, flags = {}) {
   details.push(scopes.auth ? 'Claude/Codex login copied (allowlisted files only)' : 'fresh /home/node');
   say(`  ${details.join(' · ')}`);
   if (child.parent_turn_id) say(`  parent turn: ${child.parent_turn_id}`);
+  if ('model_billing_mode' in child) say(`  ${describeModel(child)}`);
   say(`  Connect: raytrace connect ${child.id}`);
   return child;
 }
@@ -525,6 +534,10 @@ export async function create(flags) {
   if (flags.connect && flags.local) throw new Error('GitHub repositories connect to cloud sandboxes only.');
   if (flags['env-profile'] && flags.local) throw new Error('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
   if (masterRef && flags.local) throw new Error('Master sandboxes require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
+  const model = modelFields(flags);
+  if (flags.local && Object.keys(model).length) {
+    throw new UsageError('RayTrace models run in cloud sandboxes only: omit --model, --model-policy and --max-model-spend with --local.');
+  }
   const root = flags.empty ? null : repoRoot();
   if (!root && !masterRef) throw new Error('Run this from inside a Git repository (or pass --from-master <name> to start with an empty workspace).');
   const name = flags.name || (root ? basename(root) : `${masterRef}-sandbox`);
@@ -566,7 +579,7 @@ export async function create(flags) {
   const envProfileName = flags['env-profile'] || null;
   let box;
   try {
-    box = await upload(archive, name, useCredit, requestedSize, envProfileName, masterRef);
+    box = await upload(archive, name, useCredit, requestedSize, envProfileName, masterRef, model);
   } catch (error) {
     if (!useCredit || !isCreditRefusal(error)) throw formatActionError(error);
     say(error.status === 410 ? 'Your free beta sandbox expired before it was created.'
@@ -575,7 +588,7 @@ export async function create(flags) {
       throw new Error('Not created as your free beta sandbox; no sandbox was created.');
     }
     try {
-      box = await upload(archive, name, false, requestedSize, envProfileName, masterRef);
+      box = await upload(archive, name, false, requestedSize, envProfileName, masterRef, model);
     } catch (retryError) {
       throw formatActionError(retryError);
     }
@@ -602,7 +615,8 @@ export async function create(flags) {
       notConnected = error;
     }
   }
-  say('The first time, Claude Code (or Codex) asks you to sign in inside the sandbox: use your own account.');
+  if (box.model_billing_mode === 'managed') say(describeModel(box));
+  else say('The first time, Claude Code (or Codex) asks you to sign in inside the sandbox: use your own account.');
   say(`Open it:  raytrace connect ${box.id}`);
   if (notConnected) {
     throw new Error(`${box.id} was created, but not connected to GitHub: ${notConnected.message}\n`
@@ -623,8 +637,9 @@ export async function list(flags = {}) {
     const masterTag = box.master_name ? `  master:${box.master_name}${box.master_version ? `@v${box.master_version}` : ''}` : '';
     const envTag = box.env_profile_name ? `  env:${box.env_profile_name}` : '';
     const parentTag = box.parent_sandbox_id ? `  from:${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
+    const modelTag = box.model_billing_mode === 'managed' && box.default_model ? `  model:${box.default_model}` : '';
     const beta = box.beta ? `  Beta${betaEnds(box) ? ` (until ${formatCreditDeadline(betaEnds(box))})` : ''}` : '';
-    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${parentTag}${masterTag}${envTag}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
+    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${parentTag}${modelTag}${masterTag}${envTag}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
   }
 }
 

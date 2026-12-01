@@ -76,6 +76,26 @@ can be deleted. Every clone, fetch and push is recorded with the sandbox's evide
 If connecting fails, the sandbox was still created: the `RayTraceError` says so
 and carries it as `error.sandbox`.
 
+## RayTrace models
+
+A sandbox's agents run on your own Claude / Codex sign-in unless you give it one of
+RayTrace's models: then no sign-in is needed and calls are billed to your credit
+(RayTrace's 10% fee included), up to the sandbox's cap.
+
+```python
+rt.models.list()                                        # ids, tiers, billed prices, protocols
+sb = rt.sandboxes.create(directory=".", model="claude-sonnet", max_model_spend_usd=25)
+child = sb.branch(model="qwen3-coder")                  # compare models side by side (model=None: own sign-in)
+sb.get_model()                                          # model, policy, cap, spent, why calls are refused
+sb.set_model(max_model_spend_usd=50)                    # or set_model("qwen3-coder"), set_model(None)
+sb.usage()                                              # compute + model spend, by model, branch tree with test results
+rt.usage.summary(days=30)                               # compute and model spend from the one balance
+```
+
+`max_model_spend_usd=None` means no cap; leaving it out keeps the default ($25 on a new
+sandbox or branch). `model_policy` is `pinned` (the default: background calls go to the
+model's small model) or `catalog` (each request is billed as the model it names).
+
 ## Usage and keys
 
 ```python

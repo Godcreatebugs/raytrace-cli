@@ -32,16 +32,26 @@ Authentication:
   raytrace auth login|status|logout         your RayTrace sign-in
   raytrace --code <code>                    redeem an invite/credit code (signed in first)
 
+Models and spend:
+  raytrace models [--json]                  RayTrace's models with billed prices (10% fee included)
+  raytrace usage [--days 30] [--scope team|me] [--json]
+                                            compute and model spend from your credit; inside a
+                                            sandbox on RayTrace's models: its spend against its cap
+
 Sandboxes (cloud or --local):
   raytrace sandbox create [--local] [--name <name>] [--size small|medium|large]
       [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+      [--model <id> [--model-policy pinned|catalog] [--max-model-spend 25|none]]
                                             create a sandbox from the current Git repository
+                                            (--model: its agents run on RayTrace's models, billed
+                                            to your credit, instead of your own sign-in)
   raytrace sandbox create --from-master <master> [--empty] [--name <name>]
       [--size small|medium|large] [--env-profile <name>] [--connect [--repo owner/name]]
                                             create a cloud sandbox from a published org master
   raytrace sandbox create --from <parent-id> [--local] [--name <name>]
       [--size small|medium|large] [--empty] [--inherit <scopes>]
       [--inherit-git none|read|write] [--env-profile <name>] [--parent-turn <trace-id>]
+      [--model <id>|none] [--model-policy pinned|catalog] [--max-model-spend 25|none]
                                             create a child sandbox from a parent (--inherit is an
                                             exact comma-separated set: workspace, env, secrets,
                                             auth, or none; defaults to workspace,env)
@@ -60,6 +70,11 @@ Sandboxes (cloud or --local):
                                             view or update attached GitHub repositories (cloud)
   raytrace sandbox env-profile [id] [<profile> | --detach]
                                             view, attach, or detach an Env Profile (cloud)
+  raytrace sandbox model [id] [<model-id> | none] [--model-policy pinned|catalog] [--max-model-spend 25|none]
+                                            show or change the models a cloud sandbox runs on
+                                            (none: back to your own sign-in)
+  raytrace sandbox usage [id] [--json]      compute and model spend, cap use, and its branch tree
+                                            with each branch's model and latest test result
   raytrace sandbox files <name> [--restrict <path>] [--report <path>] [--clear <path>]
                                             view or update file guardrails on a local sandbox
 
@@ -208,6 +223,19 @@ if (command === 'key') {
   catch (error) { console.error(`raytrace key: ${error.message}`); process.exit(1); }
 }
 
+// `raytrace models` and `raytrace usage`: RayTrace's models and what you spend (src/models.mjs).
+if (command === 'models' || command === 'usage') {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: rest, strict: true, allowPositionals: false, options: command === 'models'
+      ? { json: { type: 'boolean' } }
+      : { json: { type: 'boolean' }, days: { type: 'string' }, scope: { type: 'string' } } });
+  } catch (error) { console.error(`${error.message}\n\nRun \`raytrace help\` for usage.`); process.exit(2); }
+  const models = await import('../src/models.mjs');
+  try { await (command === 'models' ? models.modelsCommand(parsed.values) : models.usageCommand(parsed.values)); process.exit(0); }
+  catch (error) { console.error(`raytrace ${command}: ${error.message}`); process.exit(error?.exitCode || 1); }
+}
+
 if (command === 'sandbox') {
   const sandbox = await import('../src/sandbox.mjs');
   let parsed;
@@ -235,6 +263,10 @@ if (command === 'sandbox') {
       inherit: { type: 'string' },
       'inherit-git': { type: 'string' },
       'parent-turn': { type: 'string' },
+      model: { type: 'string' },
+      'model-policy': { type: 'string' },
+      'max-model-spend': { type: 'string' },
+      json: { type: 'boolean' },
     } });
   } catch (error) { console.error(`${error.message}\n\nRun \`raytrace help\` for usage.`); process.exit(2); }
   const [sub, id, extraArg] = parsed.positionals;
@@ -252,6 +284,12 @@ if (command === 'sandbox') {
     files: () => sandbox.files(id, parsed.values),
     repos: () => sandbox.repos(id, parsed.values),
     'env-profile': () => sandbox.envProfile(id, extraArg, parsed.values),
+    model: async () => {
+      // `sandbox model claude-sonnet` names a model, not a sandbox: then the only sandbox is meant.
+      const [sid, modelArg] = id && !id.startsWith('rtp-') && extraArg === undefined ? [undefined, id] : [id, extraArg];
+      return (await import('../src/models.mjs')).sandboxModel(await sandbox.pickId(sid), modelArg, parsed.values);
+    },
+    usage: async () => (await import('../src/models.mjs')).sandboxUsage(await sandbox.pickId(id), parsed.values),
   };
   const action = actions[sub];
   if (!sub) { console.error(SANDBOX_HELP); process.exit(2); }

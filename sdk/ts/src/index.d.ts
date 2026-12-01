@@ -54,6 +54,86 @@ export interface BranchSandboxOptions {
   inheritAuth?: boolean;
   envProfile?: string;
   parentTurnId?: string;
+  /** Another of RayTrace's models for the child, or null for your own sign-in. Left out: the parent's. */
+  model?: string | null;
+  modelPolicy?: ModelPolicy;
+  /** The child's own cap in dollars (null: no cap). Left out: $25. */
+  maxModelSpendUsd?: number | null;
+}
+
+export type ModelPolicy = 'pinned' | 'catalog';
+
+/** One of RayTrace's models, as GET /v1/models lists it (billed prices, 10% fee included). */
+export interface ManagedModel {
+  id: string;
+  display_name: string;
+  description?: string;
+  tier: 'open' | 'frontier';
+  small_model: string;
+  context_window: number;
+  verified_agents: string[];
+  protocols: Array<'anthropic' | 'openai_chat' | 'openai_responses'>;
+  price_in_per_1m_usd: number;
+  price_out_per_1m_usd: number;
+  cache_read_per_1m_usd: number | null;
+}
+
+/** The models a sandbox runs on (GET/PATCH /v1/sandboxes/<id>/model). */
+export interface SandboxModel {
+  id: string;
+  model_billing_mode: 'managed' | 'byo_signin';
+  default_model: string | null;
+  model_policy: ModelPolicy | null;
+  max_model_spend_usd: number | null;
+  model_spent_usd: number;
+  compute_spent_usd?: number;
+  model_blocked_reason: 'balance' | 'model_cap' | 'org_daily' | null;
+  /** On a change: when it applies. */
+  note?: string;
+}
+
+export interface ModelSpend {
+  model_id: string;
+  calls: number;
+  failed_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cache_hit_pct: number;
+  usd: number;
+}
+
+export interface TestOutcome {
+  status: 'passed' | 'failed' | 'interrupted';
+  exit_code: number | null;
+  command: string;
+  at: string | null;
+}
+
+/** GET /v1/sandboxes/<id>/usage. */
+export interface SandboxUsage extends SandboxModel {
+  name?: string;
+  size: SandboxSize;
+  compute_usd: number;
+  model_usd: number;
+  total_usd: number;
+  cap_used_pct: number | null;
+  models: ModelSpend[];
+  branch_tree: {
+    root_id: string;
+    outcomes_available: boolean;
+    compute_usd: number;
+    model_usd: number;
+    total_usd: number;
+    sandboxes: Array<{
+      sandbox_id: string; name?: string; status?: string; size: SandboxSize; parent_sandbox_id: string | null;
+      model_billing_mode: 'managed' | 'byo_signin'; default_model: string | null;
+      compute_usd: number; model_usd: number; total_usd: number; outcome: TestOutcome | null;
+    }>;
+  };
+  /** With requestIds: those calls, keyed by request id. */
+  calls?: Record<string, Record<string, unknown>>;
 }
 
 export interface MasterSnapshotSummary {
@@ -142,6 +222,11 @@ export interface CreateSandboxOptions {
   /** Attach an encrypted organization env profile (by ID or name). */
   envProfile?: string;
   idempotencyKey?: string;
+  /** Run its agents on RayTrace's models (an id from models.list()), billed to your credit, instead of your own sign-in. */
+  model?: string;
+  modelPolicy?: ModelPolicy;
+  /** Its cap in dollars (null: no cap). Left out: $25. */
+  maxModelSpendUsd?: number | null;
 }
 
 export interface ExecOptions {
@@ -239,6 +324,10 @@ export class Sandbox {
   keepAlive(minutes: number): Promise<Record<string, unknown>>;
   destroy(options?: { keepTraces?: boolean }): Promise<Record<string, unknown>>;
   branch(options?: BranchSandboxOptions): Promise<Sandbox>;
+  getModel(): Promise<SandboxModel>;
+  setModel(options: { model?: string | null; modelPolicy?: ModelPolicy; maxModelSpendUsd?: number | null }): Promise<SandboxModel>;
+  rotateModelToken(): Promise<{ id: string; rotated_at: number; note?: string }>;
+  usage(options?: { requestIds?: string[] }): Promise<SandboxUsage>;
 }
 
 export class RayTraceClient {
@@ -256,6 +345,11 @@ export class RayTrace {
   };
   readonly usage: {
     get(options?: { days?: number }): Promise<UsageSummary>;
+    /** Compute and model spend: total_usd, compute, models, daily, by_sandbox, paid_vs_matched. */
+    summary(options?: { days?: number; scope?: 'team' | 'me' }): Promise<UsageSummary & Record<string, unknown>>;
+  };
+  readonly models: {
+    list(): Promise<ManagedModel[]>;
   };
   readonly apiKeys: {
     create(name: string): Promise<ApiKeyCreated>;

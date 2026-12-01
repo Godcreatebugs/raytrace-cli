@@ -218,6 +218,45 @@ def archive_from_directory(directory: str | os.PathLike[str]) -> bytes:
     return _build_tar_gz(files, modes)
 
 
+class _Unset:
+    def __repr__(self) -> str:
+        return 'UNSET'
+
+
+UNSET: Any = _Unset()
+"""Leave a field as it is (or as the parent's, on a branch). None means something there:
+no cap for max_model_spend_usd, your own sign-in for model."""
+
+MODEL_POLICIES = ('pinned', 'catalog')
+
+
+def _model_fields(model: Any = UNSET, model_policy: str | None = None,
+                  max_model_spend_usd: Any = UNSET, *, allow_none: bool) -> dict[str, Any]:
+    """The /v1 model fields of a create, branch or PATCH .../model request.
+    model: a catalog id (GET /v1/models), or None (allow_none: back to your own sign-in).
+    max_model_spend_usd: dollars above 0, or None for no cap."""
+    out: dict[str, Any] = {}
+    if model is not UNSET:
+        if model is None and not allow_none:
+            raise ValueError('model=None only applies to a branch or set_model; leave it out for your own sign-in')
+        if model is not None and (not isinstance(model, str) or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,63}', model)):
+            raise ValueError(f'Invalid model {model!r}: use an id from client.models.list()')
+        out['model'] = model
+    if model_policy is not None:
+        if model_policy not in MODEL_POLICIES:
+            raise ValueError(f'model_policy must be one of {", ".join(MODEL_POLICIES)}')
+        out['model_policy'] = model_policy
+    if max_model_spend_usd is not UNSET:
+        if max_model_spend_usd is not None and (isinstance(max_model_spend_usd, bool)
+                                                or not isinstance(max_model_spend_usd, (int, float))
+                                                or max_model_spend_usd <= 0):
+            raise ValueError('max_model_spend_usd must be a dollar amount above 0, or None for no cap')
+        out['max_model_spend_usd'] = max_model_spend_usd
+    if out.get('model', UNSET) is None and len(out) > 1:
+        raise ValueError('model=None runs on your own sign-in: drop model_policy and max_model_spend_usd')
+    return out
+
+
 class _Transport:
     def __init__(self, api_key: str, base_url: str, transport: Callable[..., tuple[int, Any]] | None = None):
         self.api_key = api_key
@@ -402,26 +441,48 @@ class Sandbox:
                inherit_workspace: bool = True, inherit_env: bool | None = None,
                inherit_git: str = 'none', inherit_env_profile: bool = False,
                inherit_auth: bool | None = None, env_profile: str | None = None,
-               parent_turn_id: str | None = None) -> Sandbox:
-        body: dict[str, Any] = {
-            'inherit_workspace': inherit_workspace,
-            'inherit_git': inherit_git,
-            'inherit_env_profile': inherit_env_profile,
-        }
-        if inherit_env is not None:
-            body['inherit_env'] = bool(inherit_env)
-        if inherit_auth is not None:
-            body['inherit_auth'] = bool(inherit_auth)
-        if name:
-            body['name'] = name
-        if size:
-            body['size'] = size
-        if env_profile:
-            body['env_profile'] = env_profile
-        if parent_turn_id:
-            body['parent_turn_id'] = parent_turn_id
-        _, data = self._t.request('POST', f'/v1/sandboxes/{urllib.parse.quote(self.id)}/branch', body=body)
-        return Sandbox(self._t, data)
+               parent_turn_id: str | None = None, model: Any = UNSET, model_policy: str | None = None,
+               max_model_spend_usd: Any = UNSET) -> Sandbox:
+        """A child of this sandbox. It keeps this sandbox's model and policy unless
+        `model` names another (None: your own sign-in), with a fresh cap of its own."""
+        return _SandboxesResource(self._t).branch(
+            self.id, name=name, size=size, inherit_workspace=inherit_workspace, inherit_env=inherit_env,
+            inherit_git=inherit_git, inherit_env_profile=inherit_env_profile, inherit_auth=inherit_auth,
+            env_profile=env_profile, parent_turn_id=parent_turn_id, model=model, model_policy=model_policy,
+            max_model_spend_usd=max_model_spend_usd)
+
+    def get_model(self) -> dict[str, Any]:
+        """The models this sandbox runs on: model_billing_mode, default_model, model_policy,
+        max_model_spend_usd, model_spent_usd, model_blocked_reason."""
+        _, data = self._t.request('GET', f'/v1/sandboxes/{urllib.parse.quote(self.id)}/model')
+        self.info.update({k: v for k, v in (data or {}).items() if k != 'id'})
+        return data
+
+    def set_model(self, model: Any = UNSET, *, model_policy: str | None = None,
+                  max_model_spend_usd: Any = UNSET) -> dict[str, Any]:
+        """Change the sandbox's models: a catalog id, or None for your own sign-in; its
+        policy; its cap (None: no cap). The response's `note` says when it applies."""
+        body = _model_fields(model, model_policy, max_model_spend_usd, allow_none=True)
+        if not body:
+            raise ValueError('Nothing to change: pass model, model_policy or max_model_spend_usd')
+        _, data = self._t.request('PATCH', f'/v1/sandboxes/{urllib.parse.quote(self.id)}/model', body=body)
+        self.info.update({k: v for k, v in (data or {}).items() if k not in ('id', 'note')})
+        return data
+
+    def rotate_model_token(self) -> dict[str, Any]:
+        """A new model token for the sandbox; the old one is refused at once."""
+        _, data = self._t.request('POST', f'/v1/sandboxes/{urllib.parse.quote(self.id)}/model-token/rotate')
+        return data
+
+    def usage(self, *, request_ids: list[str] | None = None) -> dict[str, Any]:
+        """Compute and model spend, spend by model, cap use, and the branch tree with each
+        branch's model, spend and latest test result. With request_ids: just those model
+        calls (a trace exchange's source.request_id), keyed by request id."""
+        path = f'/v1/sandboxes/{urllib.parse.quote(self.id)}/usage'
+        if request_ids:
+            path += '?request_ids=' + urllib.parse.quote(','.join(request_ids), safe=',')
+        _, data = self._t.request('GET', path)
+        return data
 
 
 def _build_multipart_sandbox_body(metadata: dict[str, Any], archive: bytes) -> tuple[str, bytes]:
@@ -480,8 +541,12 @@ class _SandboxesResource:
                files: Mapping[str, str | bytes] | None = None, directory: str | os.PathLike[str] | None = None,
                repo: str | None = None, ref: str | None = None, connect: bool = False,
                master: str | None = None, env_profile: str | None = None,
-               idempotency_key: str | None = None) -> Sandbox:
-        """With connect=True and `repo` a GitHub repository: after the upload,
+               idempotency_key: str | None = None, model: str | None = None,
+               model_policy: str | None = None, max_model_spend_usd: Any = UNSET) -> Sandbox:
+        """model: run its agents on RayTrace's models (an id from client.models.list()),
+        billed to your credit, instead of your own sign-in; model_policy pinned or
+        catalog; max_model_spend_usd its cap (default $25 on the server; None: no cap).
+        With connect=True and `repo` a GitHub repository: after the upload,
         attach it and make /workspace a clone of it on the branch the agent may
         push to (see Sandbox.connect_repo). With `directory` or `files`, those
         are what is uploaded and `repo` is only what it is connected to."""
@@ -500,17 +565,20 @@ class _SandboxesResource:
                 payload = archive_from_repo(repo, ref=ref)
             elif not master:
                 raise ValueError('Provide one of archive, files, directory, repo, or master')
+        if model is None and (model_policy is not None or max_model_spend_usd is not UNSET):
+            raise ValueError('model_policy and max_model_spend_usd need model')
+        models = _model_fields(model if model is not None else UNSET, model_policy, max_model_spend_usd, allow_none=False)
         derived = name or (repo_name(repo) if repo else (f'{master}-sandbox' if master else 'sandbox'))
         clean_name = re.sub(r'[^A-Za-z0-9._ -]', '-', derived)[:100] or 'sandbox'
         if payload is None:
             headers: dict[str, str] = {}
-            body: Any = {'name': clean_name, 'size': size}
+            body: Any = {'name': clean_name, 'size': size, **models}
             if master:
                 body['master'] = master
             if env_profile:
                 body['env_profile'] = env_profile
         elif env_profile or master:
-            meta: dict[str, Any] = {'name': clean_name, 'size': size}
+            meta: dict[str, Any] = {'name': clean_name, 'size': size, **models}
             if master:
                 meta['master'] = master
             if env_profile:
@@ -523,6 +591,13 @@ class _SandboxesResource:
                 'X-RayTrace-Name': clean_name,
                 'X-RayTrace-Size': size,
             }
+            if 'model' in models:
+                headers['X-RayTrace-Model'] = models['model']
+            if 'model_policy' in models:
+                headers['X-RayTrace-Model-Policy'] = models['model_policy']
+            if 'max_model_spend_usd' in models:
+                cap = models['max_model_spend_usd']
+                headers['X-RayTrace-Max-Model-Spend'] = 'none' if cap is None else str(cap)
             body = payload
         if idempotency_key:
             headers['Idempotency-Key'] = idempotency_key
@@ -547,7 +622,11 @@ class _SandboxesResource:
                inherit_workspace: bool = True, inherit_env: bool | None = None,
                inherit_git: str = 'none', inherit_env_profile: bool = False,
                inherit_auth: bool | None = None, env_profile: str | None = None,
-               parent_turn_id: str | None = None) -> Sandbox:
+               parent_turn_id: str | None = None, model: Any = UNSET, model_policy: str | None = None,
+               max_model_spend_usd: Any = UNSET) -> Sandbox:
+        """A child of `parent_id`. It keeps the parent's model and policy unless `model`
+        names another (None: your own sign-in), with a fresh cap of its own."""
+        models = _model_fields(model, model_policy, max_model_spend_usd, allow_none=True)
         body: dict[str, Any] = {
             'inherit_workspace': inherit_workspace,
             'inherit_git': inherit_git,
@@ -565,6 +644,7 @@ class _SandboxesResource:
             body['env_profile'] = env_profile
         if parent_turn_id:
             body['parent_turn_id'] = parent_turn_id
+        body.update(models)
         _, data = self._t.request('POST', f'/v1/sandboxes/{urllib.parse.quote(parent_id)}/branch', body=body)
         return Sandbox(self._t, data)
 
@@ -576,6 +656,28 @@ class _UsageResource:
     def get(self, *, days: int = 30) -> dict[str, Any]:
         _, data = self._t.request('GET', f'/v1/usage?days={int(days)}')
         return data
+
+    def summary(self, *, days: int = 30, scope: str | None = None) -> dict[str, Any]:
+        """Compute and model spend from the one balance: total_usd, compute, models,
+        daily, by_sandbox, paid_vs_matched (and the wallet for an org admin). scope 'me'
+        limits an admin to their own sandboxes."""
+        if not 1 <= int(days) <= 90:
+            raise ValueError('days must be from 1 to 90')
+        if scope not in (None, 'team', 'me'):
+            raise ValueError("scope must be 'team' or 'me'")
+        _, data = self._t.request('GET', f'/v1/usage?days={int(days)}' + (f'&scope={scope}' if scope else ''))
+        return data
+
+
+class _ModelsResource:
+    def __init__(self, transport: _Transport):
+        self._t = transport
+
+    def list(self) -> list[dict[str, Any]]:
+        """RayTrace's enabled models at billed prices (10% fee included): id, tier,
+        small_model, context_window, verified_agents, protocols, price_*_per_1m_usd."""
+        _, data = self._t.request('GET', '/v1/models')
+        return list((data or {}).get('models') or [])
 
 
 class _ApiKeysResource:
@@ -719,6 +821,7 @@ class RayTrace:
         self._t = _Transport(key, url, transport=transport)
         self.sandboxes = _SandboxesResource(self._t)
         self.usage = _UsageResource(self._t)
+        self.models = _ModelsResource(self._t)
         self.api_keys = _ApiKeysResource(self._t)
         self.env_profiles = _EnvProfilesResource(self._t)
         self.masters = _MastersResource(self._t)
