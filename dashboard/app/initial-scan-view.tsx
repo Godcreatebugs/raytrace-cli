@@ -14,6 +14,7 @@ import { ArrowRight, Ban, Bell, ChevronDown, ChevronRight, Lock, RotateCcw } fro
 import { api } from './api';
 import { type FileAlert, type FileScore, type FileUpdate, type Scan, LEVEL_ACTIONS, LEVEL_WORDS, forgetFileLevels, loadAlerts, loadNotify, loadScan, markSeen, saveFiles, saveNotify } from './file-scan';
 import { SandboxActivity } from './sandbox-activity';
+import { scanTabs } from './scan-tabs';
 import { type Trace } from './types';
 
 type Box = { id: string; name: string; status: string; created: number | string };
@@ -126,9 +127,11 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
     setScan(null); setError(null); setProblem(null); setShown(PAGE); setClosedLevels(new Set([5, 4, 3, 2, 1]));
     if (!box) return;
     let closed = false;
-    loadScan(box).then((found) => { if (!closed) setScan(found); }, (failed: Error) => { if (!closed) setError(failed.message); });
+    loadScan(box).then((found) => { if (!closed) { setScan(found); setTab('files'); } },
+      (failed: Error) => { if (!closed) { setError(failed.message); setTab(scanTabs({ scan: null, error: failed.message }).first ?? 'files'); } });
     return () => { closed = true; };
   }, [box]);
+  const tabs = scanTabs({ scan, error });
 
   useEffect(() => {
     setAlerts([]);
@@ -213,10 +216,9 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
       {box && <div className="rt-actions"><button type="button" className="rt-button" onClick={() => onSelect('')}>Another sandbox</button></div>}
     </header>
     {!box && <Chooser onSelect={onSelect} />}
-    {box && error && <p role="alert" className="verify-error">{error}</p>}
     {box && !error && !scan && <LoadingState label="Loading the initial scan…" />}
-    {scan && <>
-      <dl className="rt-stats">
+    {box && tabs.show && <>
+      {scan && <dl className="rt-stats">
         <div><dt>Files</dt><dd>{files.length.toLocaleString()}</dd></div>
         <div><dt>Level</dt><dd className="rt-sev-counts">{[5, 4, 3, 2, 1].map((value) =>
           <button key={value} type="button" aria-pressed={level === value}
@@ -227,7 +229,7 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
           onClick={() => { setOnly((prev) => (prev === 'notify' ? null : 'notify')); setShown(PAGE); }}><Bell size={13} /> {counts.notify}</button></dd></div>
         <div><dt>Restricted</dt><dd><button type="button" className={`rt-pick${only === 'restricted' ? ' on' : ''}`} aria-pressed={only === 'restricted'}
           onClick={() => { setOnly((prev) => (prev === 'restricted' ? null : 'restricted')); setShown(PAGE); }}><Lock size={13} /> {counts.restricted}</button></dd></div>
-      </dl>
+      </dl>}
       <div className="rt-tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>Files</button>
         <button type="button" role="tab" aria-selected={tab === 'alerts'} className={tab === 'alerts' ? 'on' : ''} onClick={() => setTab('alerts')}>
@@ -237,8 +239,9 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
       {problem && <p role="alert" className="rt-problem">{problem}</p>}
 
       {tab === 'files' && <>
+        {!scan && error && <p className="rt-empty">{error}</p>}
         {summary && 'error' in summary && <p className="rt-problem">{summary.error}. Files the agent changes are still scored by their path.</p>}
-        {!files.length && !(summary && 'error' in summary) && <p className="rt-empty">This sandbox was created before RayTrace scanned projects, so it has no scan.</p>}
+        {scan && !files.length && !(summary && 'error' in summary) && <p className="rt-empty">This sandbox was created before RayTrace scanned projects, so it has no scan.</p>}
         {files.length > 0 && <>
           <input className="rt-search" type="search" value={search} placeholder="Filter by path" aria-label="Filter files by path"
             onChange={(event) => { setSearch(event.target.value); setShown(PAGE); }} />
