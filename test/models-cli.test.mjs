@@ -106,8 +106,10 @@ function gitRepo(t) {
 
 test('flag parsing: --model, --model-policy and --max-model-spend', () => {
   assert.equal(parseModel(undefined), undefined);
-  assert.equal(parseModel('Claude-Sonnet'), 'claude-sonnet');
-  assert.equal(parseModel('none'), null);
+  assert.equal(parseModel('claude-sonnet'), 'claude-sonnet');
+  assert.equal(parseModel(' acme/Coder_v2:fast '), 'acme/Coder_v2:fast');     // custom catalog ids, as hosts accept them
+  assert.equal(parseModel('None'), null);
+  assert.throws(() => parseModel('x'.repeat(101)), (e) => e.exitCode === 2);
   assert.throws(() => parseModel('none', { allowNone: false }), /already uses your own sign-in/);
   assert.throws(() => parseModel('claude sonnet'), (e) => e.exitCode === 2);
   assert.equal(parseMaxSpend('25'), 25);
@@ -217,6 +219,14 @@ test('sandbox model shows, changes, and goes back to your own sign-in', async (t
   const capOnly = await runCli(t, ['sandbox', 'model', SID, '--max-model-spend', '50'], { url });
   assert.equal(capOnly.code, 0, capOnly.stderr);
   assert.deepEqual(calls.filter((c) => c.method === 'PATCH').at(-1).body, { max_model_spend_usd: 50 });
+  // --model works here too; naming the model twice is refused before any request.
+  const flag = await runCli(t, ['sandbox', 'model', SID, '--model', 'qwen3-coder'], { url });
+  assert.equal(flag.code, 0, flag.stderr);
+  assert.deepEqual(calls.filter((c) => c.method === 'PATCH').at(-1).body, { model: 'qwen3-coder' });
+  const patches = calls.filter((c) => c.method === 'PATCH').length;
+  const twice = await runCli(t, ['sandbox', 'model', SID, 'qwen3-coder', '--model', 'claude-sonnet'], { url });
+  assert.equal(twice.code, 2, twice.stderr);
+  assert.equal(calls.filter((c) => c.method === 'PATCH').length, patches);
   // One sandbox and a model name: that sandbox is meant.
   const sole = await runCli(t, ['sandbox', 'model', 'none'], { url });
   assert.equal(sole.code, 0, sole.stderr);
@@ -275,4 +285,19 @@ test('raytrace usage inside a managed sandbox reads its own spend from the bridg
   const refused = await runCli(t, ['usage'], { env: { ...env, ANTHROPIC_AUTH_TOKEN: 'rtm_wrong' } });
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /revoked or used from outside/);
+  // An empty --days or --scope is a mistake, not "use the bridge".
+  for (const args of [['usage', '--days', ''], ['usage', '--scope', '']]) {
+    assert.equal((await runCli(t, args, { env })).code, 2, args.join(' '));
+  }
+  assert.equal(seen.length, 2);     // the two calls above, none for the refused flags
+});
+
+test('raytrace usage inside a sandbox gives up on a bridge that does not answer', async (t) => {
+  const stalled = createServer(() => { /* never answers */ });
+  await new Promise((r) => stalled.listen(0, '127.0.0.1', r));
+  t.after(() => { stalled.closeAllConnections(); stalled.close(); });
+  const res = await runCli(t, ['usage'], { env: { RAYTRACE_MODEL: 'claude-sonnet', ANTHROPIC_AUTH_TOKEN: 'rtm_x',
+    ANTHROPIC_BASE_URL: `http://127.0.0.1:${stalled.address().port}`, RAYTRACE_API_KEY: '', RAYTRACE_BRIDGE_TIMEOUT_MS: '300' } });
+  assert.equal(res.code, 1);
+  assert.match(res.stderr, /did not answer within 0\.3s/);
 });

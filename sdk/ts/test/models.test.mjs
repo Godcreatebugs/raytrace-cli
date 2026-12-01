@@ -50,6 +50,13 @@ test('create with a model: upload headers, or metadata with a master; bad fields
   assert.deepEqual(Object.keys(last('POST').headers).filter((k) => k.includes('Model')), []);
   await rt.sandboxes.create({ master: 'py-ml', model: 'claude-sonnet' });
   assert.equal(last('POST').body.model, 'claude-sonnet');
+  await rt.sandboxes.create({ files: { 'a.py': 'x' }, model: 'acme/Coder_v2:fast' });
+  assert.equal(last('POST').headers['X-RayTrace-Model'], 'acme/Coder_v2:fast');
+  const before2 = calls.length;
+  for (const bad of [{ model: 'x', maxModelSpendUsd: Infinity }, { model: 'x', maxModelSpendUsd: NaN }, { model: 'x'.repeat(101) }]) {
+    await assert.rejects(rt.sandboxes.create({ files: { 'a.py': 'x' }, ...bad }), undefined, String(bad.maxModelSpendUsd ?? bad.model));
+  }
+  assert.equal(calls.length, before2);
   const before = calls.length;
   for (const bad of [{ model: 'Claude Sonnet' }, { model: 'x', modelPolicy: 'cheapest' }, { model: 'x', maxModelSpendUsd: 0 },
     { maxModelSpendUsd: 5 }, { model: null }]) {

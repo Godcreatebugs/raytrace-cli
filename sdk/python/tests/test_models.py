@@ -57,6 +57,10 @@ class ModelsTests(unittest.TestCase):
         self.rt.sandboxes.create(files={'a.py': 'x'}, model='claude-sonnet', max_model_spend_usd=None)
         self.assertEqual(self.t.last('POST')[2]['X-RayTrace-Max-Model-Spend'], 'none')
 
+    def test_custom_catalog_ids_pass_as_hosts_accept_them(self):
+        self.rt.sandboxes.create(files={'a.py': 'x'}, model='acme/Coder_v2:fast')
+        self.assertEqual(self.t.last('POST')[2]['X-RayTrace-Model'], 'acme/Coder_v2:fast')
+
     def test_create_without_a_model_sends_nothing_about_models(self):
         self.rt.sandboxes.create(files={'a.py': 'x'})
         self.assertFalse([k for k in self.t.last('POST')[2] if 'Model' in k])
@@ -69,7 +73,9 @@ class ModelsTests(unittest.TestCase):
         self.assertIn(b'"model": "claude-sonnet"', self.t.last('POST')[3])
 
     def test_create_refuses_bad_model_fields_before_any_request(self):
-        for kwargs in ({'model': 'Claude Sonnet'}, {'model': 'claude-sonnet', 'model_policy': 'cheapest'},
+        for kwargs in ({'model': 'Claude Sonnet'}, {'model': 'x' * 101}, {'model': 'claude-sonnet', 'model_policy': 'cheapest'},
+                       {'model': 'claude-sonnet', 'max_model_spend_usd': float('nan')},
+                       {'model': 'claude-sonnet', 'max_model_spend_usd': float('inf')},
                        {'model': 'claude-sonnet', 'max_model_spend_usd': 0}, {'model': 'claude-sonnet', 'max_model_spend_usd': True},
                        {'max_model_spend_usd': 5}, {'model_policy': 'pinned'}):
             with self.subTest(kwargs), self.assertRaises(ValueError):

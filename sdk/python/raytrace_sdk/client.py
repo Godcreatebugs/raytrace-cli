@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import gzip
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -228,6 +229,8 @@ UNSET: Any = _Unset()
 no cap for max_model_spend_usd, your own sign-in for model."""
 
 MODEL_POLICIES = ('pinned', 'catalog')
+# The ids the control plane passes to sandbox hosts (worker/cloud_host/host.py MANAGED_MODEL_RE).
+MODEL_ID = r'[A-Za-z0-9._:/-]{1,100}'
 
 
 def _model_fields(model: Any = UNSET, model_policy: str | None = None,
@@ -239,7 +242,7 @@ def _model_fields(model: Any = UNSET, model_policy: str | None = None,
     if model is not UNSET:
         if model is None and not allow_none:
             raise ValueError('model=None only applies to a branch or set_model; leave it out for your own sign-in')
-        if model is not None and (not isinstance(model, str) or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,63}', model)):
+        if model is not None and (not isinstance(model, str) or not re.fullmatch(MODEL_ID, model)):
             raise ValueError(f'Invalid model {model!r}: use an id from client.models.list()')
         out['model'] = model
     if model_policy is not None:
@@ -249,6 +252,7 @@ def _model_fields(model: Any = UNSET, model_policy: str | None = None,
     if max_model_spend_usd is not UNSET:
         if max_model_spend_usd is not None and (isinstance(max_model_spend_usd, bool)
                                                 or not isinstance(max_model_spend_usd, (int, float))
+                                                or not math.isfinite(max_model_spend_usd)
                                                 or max_model_spend_usd <= 0):
             raise ValueError('max_model_spend_usd must be a dollar amount above 0, or None for no cap')
         out['max_model_spend_usd'] = max_model_spend_usd

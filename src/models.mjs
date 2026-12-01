@@ -7,7 +7,8 @@ import { call } from './api.mjs';
 const say = (line = '') => console.log(line);
 const JSON_HEADERS = { 'content-type': 'application/json' };
 const POLICIES = ['pinned', 'catalog'];
-const MODEL_ID = /^[a-z0-9][a-z0-9.-]{0,63}$/;
+// The ids the control plane passes to sandbox hosts (worker/cloud_host/host.py MANAGED_MODEL_RE).
+const MODEL_ID = /^[A-Za-z0-9._:/-]{1,100}$/;
 // What a cloud sandbox's agents see when they run on RayTrace's models (host.py managed_env).
 const MANAGED_TOKEN = /^rtm_/;
 
@@ -32,8 +33,8 @@ export function parseMaxSpend(raw) {
 /** --model: undefined when not given, null for "none" (back to your own sign-in), else a catalog id. */
 export function parseModel(raw, { allowNone = true } = {}) {
   if (raw === undefined) return undefined;
-  const text = String(raw).trim().toLowerCase();
-  if (text === 'none') {
+  const text = String(raw).trim();
+  if (text.toLowerCase() === 'none') {
     if (allowNone) return null;
     throw new ModelUsageError('--model none only applies to a child sandbox or `raytrace sandbox model`: without --model a new sandbox already uses your own sign-in.');
   }
@@ -130,7 +131,10 @@ export async function modelsCommand(flags = {}) {
 /** `raytrace sandbox model <id> [<model-id> | none] [--model-policy] [--max-model-spend]`:
  * shows the sandbox's models, or changes them. */
 export async function sandboxModel(id, modelArg, flags = {}) {
-  const body = modelFields({ ...flags, model: modelArg }, { branch: true });
+  if (modelArg !== undefined && flags.model !== undefined) {
+    throw new ModelUsageError('Name the model once: either `raytrace sandbox model <id> <model>` or --model <model>.');
+  }
+  const body = modelFields({ ...flags, model: modelArg !== undefined ? modelArg : flags.model }, { branch: true });
   const path = `/v1/sandboxes/${id}/model`;
   if (!Object.keys(body).length) {
     const view = await call('GET', path);
@@ -193,12 +197,17 @@ export function insideManagedSandbox(env = process.env) {
   return { token, base: env.ANTHROPIC_BASE_URL.replace(/\/+$/, '') };
 }
 
+const BRIDGE_TIMEOUT_MS = Number(process.env.RAYTRACE_BRIDGE_TIMEOUT_MS) || 15_000;
+
 async function bridgeUsage({ token, base }) {
   let response;
   try {
-    response = await fetch(`${base}/raytrace/usage`, { headers: { 'x-api-key': token, 'user-agent': 'raytrace-cli' } });
-  } catch {
-    throw new Error(`Cannot reach this sandbox's model bridge at ${base}.`);
+    response = await fetch(`${base}/raytrace/usage`, { headers: { 'x-api-key': token, 'user-agent': 'raytrace-cli' },
+      signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS) });
+  } catch (error) {
+    throw new Error(error?.name === 'TimeoutError'
+      ? `This sandbox's model bridge at ${base} did not answer within ${BRIDGE_TIMEOUT_MS / 1000}s.`
+      : `Cannot reach this sandbox's model bridge at ${base}.`);
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -209,7 +218,7 @@ async function bridgeUsage({ token, base }) {
  * balance. Inside a sandbox on RayTrace's models it shows that sandbox against its cap instead. */
 export async function usageCommand(flags = {}, env = process.env) {
   const inside = insideManagedSandbox(env);
-  if (inside && !flags.days && !flags.scope) {
+  if (inside && flags.days === undefined && flags.scope === undefined) {
     const data = await bridgeUsage(inside);
     if (flags.json) { console.log(JSON.stringify(data, null, 2)); return data; }
     say(`This sandbox (${data.name || data.id}): ${describeModel(data).replace(/^Models: /, '')}`);
@@ -222,7 +231,7 @@ export async function usageCommand(flags = {}, env = process.env) {
   const days = flags.days === undefined ? 30 : Number(flags.days);
   if (!Number.isInteger(days) || days < 1 || days > 90) throw new ModelUsageError('--days takes a whole number from 1 to 90.');
   const scope = flags.scope === undefined ? null : String(flags.scope).toLowerCase();
-  if (scope && !['team', 'me'].includes(scope)) throw new ModelUsageError('--scope takes team or me.');
+  if (scope !== null && !['team', 'me'].includes(scope)) throw new ModelUsageError('--scope takes team or me.');
   const data = await call('GET', `/v1/usage?days=${days}${scope ? `&scope=${scope}` : ''}`);
   if (flags.json) { console.log(JSON.stringify(data, null, 2)); return data; }
   const compute = data.compute || {}; const models = data.models || {};

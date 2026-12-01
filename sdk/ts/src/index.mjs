@@ -16,6 +16,8 @@ function makeRequestId() {
 
 /** The GitHub repositories a sandbox's git may open (through its relay, with the org's GitHub App). */
 const MODEL_POLICIES = ['pinned', 'catalog'];
+// The ids the control plane passes to sandbox hosts (worker/cloud_host/host.py MANAGED_MODEL_RE).
+const MODEL_ID = /^[A-Za-z0-9._:/-]{1,100}$/;
 
 /** The /v1 model fields of a create, branch or PATCH .../model request. `model`: a catalog id
  * (models.list()), or null (allowNull: back to your own sign-in). `maxModelSpendUsd`: dollars
@@ -24,7 +26,7 @@ function modelFields({ model, modelPolicy, maxModelSpendUsd } = {}, { allowNull 
   const out = {};
   if (model !== undefined) {
     if (model === null && !allowNull) throw new Error('model: null only applies to a branch or setModel; leave it out for your own sign-in');
-    if (model !== null && (typeof model !== 'string' || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(model))) {
+    if (model !== null && (typeof model !== 'string' || !MODEL_ID.test(model))) {
       throw new Error(`Invalid model ${JSON.stringify(model)}: use an id from models.list()`);
     }
     out.model = model;

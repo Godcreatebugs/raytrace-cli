@@ -132,8 +132,23 @@ export interface SandboxUsage extends SandboxModel {
       compute_usd: number; model_usd: number; total_usd: number; outcome: TestOutcome | null;
     }>;
   };
-  /** With requestIds: those calls, keyed by request id. */
-  calls?: Record<string, Record<string, unknown>>;
+}
+
+/** One model call, as GET /v1/sandboxes/<id>/usage?request_ids= returns it. */
+export interface ModelCall {
+  request_id: string;
+  model_id: string;
+  requested_model: string | null;
+  protocol: 'anthropic' | 'openai_chat' | 'openai_responses';
+  outcome: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_source: string;
+  latency_ms: number | null;
+  created: number;
+  usd: number;
 }
 
 export interface MasterSnapshotSummary {
@@ -327,7 +342,9 @@ export class Sandbox {
   getModel(): Promise<SandboxModel>;
   setModel(options: { model?: string | null; modelPolicy?: ModelPolicy; maxModelSpendUsd?: number | null }): Promise<SandboxModel>;
   rotateModelToken(): Promise<{ id: string; rotated_at: number; note?: string }>;
-  usage(options?: { requestIds?: string[] }): Promise<SandboxUsage>;
+  /** With requestIds: just those calls, keyed by request id. */
+  usage(options: { requestIds: string[] }): Promise<{ id: string; calls: Record<string, ModelCall> }>;
+  usage(options?: { requestIds?: undefined }): Promise<SandboxUsage>;
 }
 
 export class RayTraceClient {
