@@ -176,14 +176,20 @@ export function parseTranscript(text) {
  * A call is therefore every assistant line with its requestId up to the next
  * call's first line, and it is complete once that next call exists, or when
  * `final` (the session stopped): a call is never recorded half-written.
- * Subagent (sidechain) lines are left out.
+ * Subagent (sidechain) lines are left out; `sidechain` reads a subagent's own
+ * transcript (<session>/subagents/agent-<id>.jsonl) instead, whose lines all
+ * are. Its rows carry `agent_session_id` <session>/<agentId>, so each subagent
+ * is a turn of its own, and keep their API request ids (the model bill's).
  *
  * `sessionId` / `sessionStartedAt` file the rows under another session than
  * the transcript's own (a sandbox's rtp- id, so its evidence joins them).
  */
-export function exchangesFromTranscript(lines, { final = false, version = null, sessionId: filedUnder = null, sessionStartedAt = null } = {}) {
-  const main = lines.filter((line) => !line.isSidechain);
+export function exchangesFromTranscript(lines, { final = false, version = null, sessionId: filedUnder = null, sessionStartedAt = null, sidechain = false } = {}) {
+  const main = lines.filter((line) => Boolean(line.isSidechain) === sidechain);
   const transcriptSession = main.find((line) => line.sessionId)?.sessionId ?? null;
+  const agentId = sidechain ? main.find((line) => typeof line.agentId === 'string' && line.agentId)?.agentId ?? null : null;
+  // A subagent's turns are its own: the store keys a turn by its agent session.
+  const agentSession = agentId && transcriptSession ? `${transcriptSession}/${agentId}` : transcriptSession;
   const sessionId = filedUnder ?? transcriptSession;
   const sessionStarted = sessionStartedAt ?? main.find((line) => line.timestamp)?.timestamp ?? null;
   const callOf = (line) => (line?.type === 'assistant' && line.message ? line.requestId ?? line.message.id : null);
@@ -236,7 +242,7 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
       event_type: 'model.exchange',
       session_id: sessionId, session_started_at: sessionStarted,
       // Claude Code's own session, whatever session the row is filed under.
-      agent_session_id: transcriptSession,
+      agent_session_id: agentSession,
       trace_id: stableId('trace', transcriptSession, requestId),
       span_id: stableId('claude-code', transcriptSession, requestId),
       parent_span_id: null,

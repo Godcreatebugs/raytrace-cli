@@ -38,12 +38,35 @@
  */
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmdirSync, statSync, lstatSync, readdirSync, readlinkSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 // The RayTrace CLI's sandbox bridge on the host, as projects.py set it on this
 // sandbox (Lima's address for the host when unset).
 const BROKER = `${process.env.RAYTRACE_BROKER || 'http://192.168.5.2:8799'}/raytace/ingest/claude-code`;
 const CHUNK = 512 * 1024; // even worst-case JSON escaping stays under 4 MiB
+// A subagent's calls are in its own transcript (<session>/subagents/agent-<id>.jsonl),
+// sent on their own path: a RayTrace without it answers 404 and never mixes them in.
+const SUBAGENT_BROKER = `${BROKER}/subagent`;
+const SUBAGENT_EVENTS = new Set(['Stop', 'SubagentStop', 'SessionEnd']);
+const SUBAGENT_FILE = /^agent-([A-Za-z0-9_-]{1,64})\.jsonl$/;
+const MAX_SUBAGENTS = 50;
+
+/** Up to CHUNK bytes of `fd` from `offset`, cut before `endOffset` and never inside a
+ * UTF-8 codepoint: decoding half a character would change its bytes and the offset. */
+function readFragment(fd, offset, endOffset) {
+  const available = endOffset - offset;
+  if (available <= 0) return { text: '', more: false };
+  const buffer = Buffer.alloc(Math.min(available, CHUNK));
+  let end = readSync(fd, buffer, 0, buffer.length, offset);
+  let lead = end - 1;
+  while (lead >= 0 && (buffer[lead] & 0xc0) === 0x80) lead -= 1;
+  if (lead >= 0) {
+    const byte = buffer[lead];
+    const width = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+    if (end - lead < width) end = lead;
+  }
+  return { text: buffer.subarray(0, end).toString('utf8'), more: offset + end < endOffset };
+}
 const home = process.env.HOME || '/home/node';
 
 let input;
@@ -372,22 +395,8 @@ try {
     let more = false;
     if (fd !== null) try {
       if (endOffset === null) endOffset = fstatSync(fd).size;
-      const available = endOffset - offset;
-      if (available > 0) {
-        const buffer = Buffer.alloc(Math.min(available, CHUNK));
-        let end = readSync(fd, buffer, 0, buffer.length, offset);
-        // A fragment can split a JSON line, but never a UTF-8 codepoint:
-        // decoding half a character would change its bytes and the offset.
-        let lead = end - 1;
-        while (lead >= 0 && (buffer[lead] & 0xc0) === 0x80) lead -= 1;
-        if (lead >= 0) {
-          const byte = buffer[lead];
-          const width = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
-          if (end - lead < width) end = lead;
-        }
-        text = buffer.subarray(0, end).toString('utf8');
-        more = offset + end < endOffset;
-      }
+      // A fragment can split a JSON line, but never a UTF-8 codepoint.
+      ({ text, more } = readFragment(fd, offset, endOffset));
     } finally { closeSync(fd); }
     const envelope = () => JSON.stringify({ session_id: session, hook_event_name: input.hook_event_name, offset, text, more, ...(snap ? { snapshot: snap } : {}),
         ...(delivered ? {} : { events }),
@@ -427,3 +436,55 @@ try {
     if (!more || !text) break; // an incomplete UTF-8 tail waits for the next hook
   }
 } catch { /* RayTrace or the manager not running: stay silent */ }
+
+/** Sends what is new in one subagent transcript, at its own offset. The answer's
+ * status: 404 means this RayTrace does not take subagents. */
+async function sendSubagent(token, file, agent) {
+  const stateFile = join(STATE_DIR, `${session}.agent-${agent}.offset`);
+  let offset = 0;
+  try { offset = Number(readFileSync(stateFile, 'utf8')) || 0; } catch { /* first send */ }
+  const fd = openSync(file, 'r');
+  try {
+    const endOffset = fstatSync(fd).size;
+    for (let conflicts = 0; conflicts < 8 && offset < endOffset;) {
+      let { text, more } = readFragment(fd, offset, endOffset);
+      if (!text) return 200; // an incomplete UTF-8 tail waits for the next hook
+      const envelope = () => JSON.stringify({ session_id: session, agent_id: agent, hook_event_name: input.hook_event_name, offset, text, more,
+        ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}) });
+      let requestBody = envelope();
+      while (Buffer.byteLength(requestBody) > 4 * 1024 * 1024 && text) {
+        const bytes = Buffer.from(text);
+        let end = Math.floor(bytes.length / 2);
+        while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+        text = bytes.subarray(0, end).toString('utf8');
+        more = true;
+        requestBody = envelope();
+      }
+      const response = await fetch(SUBAGENT_BROKER, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
+        body: requestBody, signal: AbortSignal.timeout(4000),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.status === 409 && Number.isInteger(body.size) && body.size >= 0) { offset = body.size; conflicts += 1; continue; }
+      if (!response.ok || body.size !== offset + Buffer.byteLength(text)) return response.status;
+      offset = body.size;
+      mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+      writeFileSync(stateFile, String(offset));
+    }
+    return 200;
+  } finally { closeSync(fd); }
+}
+
+// When a turn or a subagent ends, its subagents' calls follow the session's.
+if (SUBAGENT_EVENTS.has(input.hook_event_name)) {
+  try {
+    const token = readFileSync(join(home, '.raytace', 'sandbox-token'), 'utf8').trim();
+    const folder = join(dirname(transcript), session, 'subagents');
+    let names = [];
+    try { names = readdirSync(folder); } catch { /* no subagents */ }
+    const agents = names.map((name) => SUBAGENT_FILE.exec(name)?.[1]).filter(Boolean).sort().slice(0, MAX_SUBAGENTS);
+    for (const agent of token ? agents : []) {
+      if (await sendSubagent(token, join(folder, `agent-${agent}.jsonl`), agent) === 404) break;
+    }
+  } catch { /* RayTrace or the manager not running: stay silent */ }
+}

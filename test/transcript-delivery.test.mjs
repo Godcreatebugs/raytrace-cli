@@ -151,3 +151,94 @@ for (const repo of ['local']) {
  });
 }
 
+
+// Subagents: Claude Code writes each one's calls to <session>/subagents/agent-<id>.jsonl.
+const subagentFixture = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-subagents-'));
+  const home = join(dir, 'home'), state = join(dir, 'offsets');
+  const transcript = join(home, '.claude', 'projects', 'test', `${session}.jsonl`);
+  const folder = join(home, '.claude', 'projects', 'test', session, 'subagents');
+  mkdirSync(folder, { recursive: true }); mkdirSync(join(home, '.raytace'), { recursive: true });
+  writeFileSync(join(home, '.raytace', 'sandbox-token'), 'synthetic-token');
+  writeFileSync(transcript, JSON.stringify({ type: 'user', sessionId: session, message: { content: 'main' } }) + '\n');
+  const source = readFileSync(fileURLToPath(new URL('../worker/sandbox/claude-hook.mjs', import.meta.url)), 'utf8')
+    .replace("const home = process.env.HOME || '/home/node';", `const home = ${JSON.stringify(home)};`)
+    .replace("const STATE_DIR = '/tmp/raytace-claude';", `const STATE_DIR = ${JSON.stringify(state)};`);
+  const hook = join(dir, 'hook.mjs'); writeFileSync(hook, source);
+  const preloader = join(dir, 'fake.mjs');
+  // A server keeping one file per path+agent; mode.json can make the subagent path 404 (an older RayTrace).
+  writeFileSync(preloader, `
+import {existsSync,readFileSync,writeFileSync,appendFileSync} from 'node:fs';
+import {join} from 'node:path';
+const dir=${JSON.stringify(dir)};
+globalThis.fetch=async (url,init)=>{
+ const note=JSON.parse(init.body), sub=String(url).endsWith('/raytace/ingest/claude-code/subagent');
+ appendFileSync(join(dir,'calls.jsonl'),JSON.stringify({url:String(url),note})+'\\n');
+ const mode=existsSync(join(dir,'mode.json'))?JSON.parse(readFileSync(join(dir,'mode.json'),'utf8')):{};
+ const answer=(status,body)=>({status,ok:status===200,json:async()=>body});
+ if(sub&&mode.old) return answer(404,{error:'Not found'});
+ const file=join(dir,'server-'+(sub?'agent-'+note.agent_id:'session')+'.txt');
+ const bytes=existsSync(file)?readFileSync(file):Buffer.alloc(0);
+ if(note.offset!==bytes.length) return answer(409,{size:bytes.length});
+ writeFileSync(file,Buffer.concat([bytes,Buffer.from(note.text)]));
+ return answer(200,{size:bytes.length+Buffer.byteLength(note.text)});
+};`);
+  const line = (agent, text) => JSON.stringify({ type: 'assistant', isSidechain: true, agentId: agent, sessionId: session, requestId: `req_${text}`, message: { id: text, content: [{ type: 'text', text }] } }) + '\n';
+  return {
+    dir, folder, line,
+    run(event = 'Stop') {
+      const result = spawnSync(process.execPath, ['--import', preloader, hook], {
+        input: JSON.stringify({ session_id: session, transcript_path: transcript, hook_event_name: event }), encoding: 'utf8', timeout: 15000 });
+      assert.equal(result.status, 0, result.stderr);
+    },
+    calls() { return existsSync(join(dir, 'calls.jsonl')) ? readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) : []; },
+    reset() { rmSync(join(dir, 'calls.jsonl'), { force: true }); },
+    received(agent) { const f = join(dir, `server-agent-${agent}.txt`); return existsSync(f) ? readFileSync(f, 'utf8') : ''; },
+    mode(value) { writeFileSync(join(dir, 'mode.json'), JSON.stringify(value)); },
+    close() { rmSync(dir, { recursive: true, force: true }); },
+  };
+};
+
+test('a turn that ends sends each subagent transcript on its own path, at its own offset, after the session', () => {
+  const f = subagentFixture();
+  try {
+    const a = f.line('aaa111', 'one'), b = f.line('bbb222', 'two');
+    writeFileSync(join(f.folder, 'agent-aaa111.jsonl'), a);
+    writeFileSync(join(f.folder, 'agent-bbb222.jsonl'), b);
+    writeFileSync(join(f.folder, 'agent-aaa111.meta.json'), '{}');      // not a transcript
+    writeFileSync(join(f.folder, 'agent-../x.jsonl'.replace('/', '_')), 'ignored');   // not a safe agent id
+    f.run('Stop');
+    const calls = f.calls();
+    assert.match(calls[0].url, /\/raytace\/ingest\/claude-code$/);               // the session first
+    const sub = calls.filter((c) => c.url.endsWith('/raytace/ingest/claude-code/subagent'));
+    assert.deepEqual(sub.map((c) => [c.note.agent_id, c.note.session_id, c.note.offset, c.note.hook_event_name]),
+      [['aaa111', session, 0, 'Stop'], ['bbb222', session, 0, 'Stop']]);
+    assert.equal(f.received('aaa111'), a);
+    assert.equal(f.received('bbb222'), b);
+    // Only what is new goes next time, from each file's own offset.
+    const more = f.line('aaa111', 'three');
+    writeFileSync(join(f.folder, 'agent-aaa111.jsonl'), a + more);
+    f.reset(); f.run('SubagentStop');
+    const next = f.calls().filter((c) => c.url.endsWith('/subagent'));
+    assert.deepEqual(next.map((c) => [c.note.agent_id, c.note.offset, c.note.text]), [['aaa111', Buffer.byteLength(a), more]]);
+    assert.equal(f.received('aaa111'), a + more);
+  } finally { f.close(); }
+});
+
+test('subagents are sent only when a turn or subagent ends, and not to a RayTrace that does not take them', () => {
+  const f = subagentFixture();
+  try {
+    writeFileSync(join(f.folder, 'agent-aaa111.jsonl'), f.line('aaa111', 'one'));
+    writeFileSync(join(f.folder, 'agent-bbb222.jsonl'), f.line('bbb222', 'two'));
+    for (const event of ['PostToolUse', 'UserPromptSubmit']) {
+      f.reset(); f.run(event);
+      assert.equal(f.calls().filter((c) => c.url.endsWith('/subagent')).length, 0, event);
+    }
+    // An older RayTrace answers 404 on the subagent path: one try, nothing more, the session still sent.
+    f.mode({ old: true }); f.reset(); f.run('Stop');
+    const calls = f.calls();
+    assert.equal(calls.filter((c) => c.url.endsWith('/subagent')).length, 1);
+    assert.ok(calls.some((c) => c.url.endsWith('/raytace/ingest/claude-code')));
+    assert.equal(f.received('aaa111'), '');
+  } finally { f.close(); }
+});
