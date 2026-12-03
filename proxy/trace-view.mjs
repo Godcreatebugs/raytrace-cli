@@ -215,7 +215,7 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
     const sessionScope = { sessionId: trace.sandboxId || trace.id };
     const snapshots = await db.snapshotsForCalls(allCallIds, sessionScope);
     const activityFacts = db?.activityFactsForCalls ? await db.activityFactsForCalls(allCallIds, sessionScope) : new Map();
-    const FILE_WRITERS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch)$/i;
+    const FILE_WRITERS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch|write_file|patch)$/i;
     const factVerification = (origin, real) => {
       if (real && real.outcome !== 'not_executed') {
         return {

@@ -24,9 +24,13 @@ export function toolResultFacts(item) {
   let parsed = output && typeof output === 'object' && !Array.isArray(output) ? output : null;
   if (!parsed && typeof output === 'string' && output.startsWith('{')) { try { parsed = JSON.parse(output); } catch { parsed = null; } }
   const metadata = parsed?.metadata;
-  if (metadata && typeof metadata.exit_code === 'number') {
-    facts.exitCode = metadata.exit_code;
-    if (typeof metadata.duration_seconds === 'number') facts.wallMs = Math.round(metadata.duration_seconds * 1000);
+  const parsedCode = metadata && typeof metadata.exit_code === 'number' ? metadata.exit_code
+    : typeof parsed?.exit_code === 'number' ? parsed.exit_code : null;
+  if (typeof parsedCode === 'number') {
+    facts.exitCode = parsedCode;
+    const secs = typeof metadata?.duration_seconds === 'number' ? metadata.duration_seconds
+      : typeof parsed?.duration_seconds === 'number' ? parsed.duration_seconds : null;
+    if (secs !== null) facts.wallMs = Math.round(secs * 1000);
     return facts;
   }
   // Claude Code's Bash tool: a failed command's result is an error that
@@ -35,7 +39,7 @@ export function toolResultFacts(item) {
   if (typeof output === 'string' || Array.isArray(output)) {
     const exit = item?.is_error === true ? text.match(/^Exit code (-?\d+)\s*(?:\n|$)/) : null;
     if (exit) facts.exitCode = Number(exit[1]);
-    else if (item?.is_error !== true) facts.impliedSuccess = true;
+    else if (item?.is_error !== true && !parsed?.error && parsed?.success !== false) facts.impliedSuccess = true;
   }
   return facts;
 }
@@ -44,8 +48,11 @@ export function toolResultFacts(item) {
 export function toolResultStatus(item) {
   const output = item.output ?? item.content;
   if (item.is_error === true || item.status === 'failed') return 'Failed';
-  const code = item.exit_code ?? (output && typeof output === 'object' && !Array.isArray(output) ? output.exit_code : undefined);
+  let parsed = output && typeof output === 'object' && !Array.isArray(output) ? output : null;
+  if (!parsed && typeof output === 'string' && output.startsWith('{')) { try { parsed = JSON.parse(output); } catch { parsed = null; } }
+  const code = item.exit_code ?? parsed?.exit_code ?? parsed?.metadata?.exit_code;
   if (typeof code === 'number') return code === 0 ? 'Successful' : 'Failed';
+  if (parsed?.error || parsed?.success === false) return 'Failed';
   const text = outputText(output);
   // Read runner metadata only, never infer failure from file contents or logs.
   const header = text.split(/^Output:\s*$/m)[0].slice(0, 1000);
@@ -86,12 +93,19 @@ export function omitToolChunkIds(value) {
 // --- native tools ------------------------------------------------------------------
 
 // Tools that work on files inside the agent: no program starts, so a sandbox
-// has no process to see for them. Claude Code's, and Codex's apply_patch.
-const FILE_TOOLS = { Read: 'read', NotebookRead: 'read', Write: 'wrote', Edit: 'wrote', MultiEdit: 'wrote', NotebookEdit: 'wrote',
-  apply_patch: 'wrote', Glob: 'listed', LS: 'listed', Grep: 'listed' };
+// has no process to see for them. Claude Code's, Codex's apply_patch, and Hermes's.
+const FILE_TOOLS = {
+  Read: 'read', NotebookRead: 'read', read_file: 'read',
+  Write: 'wrote', Edit: 'wrote', MultiEdit: 'wrote', NotebookEdit: 'wrote', apply_patch: 'wrote', write_file: 'wrote', patch: 'wrote',
+  Glob: 'listed', LS: 'listed', Grep: 'listed', search_files: 'listed',
+};
 // Others that run inside the agent too; so does every MCP tool (mcp__server__tool).
-const AGENT_TOOLS = new Set(['TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch', 'AskUserQuestion', 'ExitPlanMode', 'EnterPlanMode',
-  'update_plan', 'view_image', 'web_search']);
+const AGENT_TOOLS = new Set([
+  'TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch',
+  'AskUserQuestion', 'ExitPlanMode', 'EnterPlanMode', 'update_plan', 'view_image', 'web_search',
+  'web_extract', 'process', 'execute_code', 'memory', 'todo', 'clarify', 'delegate_task',
+  'skills_list', 'skill_view', 'skill_manage', 'session_search', 'cronjob', 'vision_analyze',
+]);
 
 function toolArgs(argsRaw) {
   if (argsRaw && typeof argsRaw === 'object' && !Array.isArray(argsRaw)) return argsRaw;
@@ -104,17 +118,26 @@ export function callKind(name) {
   return Object.hasOwn(FILE_TOOLS, name) ? 'file' : AGENT_TOOLS.has(name) || String(name ?? '').startsWith('mcp__') ? 'agent' : 'command';
 }
 
+function patchTargetPath(patchText) {
+  if (typeof patchText !== 'string') return null;
+  const match = patchText.match(/\*{3}\s+(?:Add|Update|Delete)\s+File:\s*([^\n\r]+)/);
+  return match ? match[1].trim() : null;
+}
+
 /** The file a native file tool worked on, stated by its arguments rather than
  * read out of a command line; null for any other tool. */
 export function nativeFileOperation(name, argsRaw) {
   if (!Object.hasOwn(FILE_TOOLS, name)) return null;
   const args = toolArgs(argsRaw) ?? {};
-  const path = [args.file_path, args.notebook_path, args.path].find((value) => typeof value === 'string' && value);
+  const path = [args.file_path, args.notebook_path, args.path].find((value) => typeof value === 'string' && value)
+    ?? (name === 'patch' ? patchTargetPath(args.patch) : undefined);
   // A search that prints matching lines puts file contents in context.
-  const op = name === 'Grep' && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
+  const op = (name === 'Grep' && args.output_mode === 'content')
+    || (name === 'search_files' && args.target !== 'files') ? 'read' : FILE_TOOLS[name];
   const pattern = typeof args.pattern === 'string' ? args.pattern : null;
   if (!path && !pattern) return null;
-  const range = name === 'Read' && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
+  const range = (name === 'Read' || name === 'read_file') && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
   return { op, path: path ?? '.',
-    text: name === 'Grep' ? `"${pattern ?? ''}" in ${path ?? '.'}` : name === 'Glob' ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
+    text: (name === 'Grep' || name === 'search_files') ? `"${pattern ?? ''}" in ${path ?? '.'}`
+      : name === 'Glob' ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
 }

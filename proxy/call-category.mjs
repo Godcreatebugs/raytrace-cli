@@ -40,9 +40,12 @@ const TOOLS = {
   update_plan: 'plan', view_image: 'read', write_stdin: 'run', web_search: 'web',
   read_file: 'read', list_dir: 'search', list_files: 'search', grep_files: 'search', search_files: 'search',
   write_file: 'write', edit_file: 'edit',
+  process: 'run', execute_code: 'run', memory: 'plan', todo: 'plan', clarify: 'ask',
+  delegate_task: 'delegate', skills_list: 'read', skill_view: 'read', skill_manage: 'write',
+  session_search: 'search', web_extract: 'web', cronjob: 'plan', vision_analyze: 'read',
 };
 /** Tools whose argument is a shell command line. */
-const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;
+const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command|terminal)$/i;
 const EDITOR_TOOLS = /^(str_replace_editor|str_replace_based_edit_tool|text_editor)$/;
 
 /** The call's arguments as an object; captures can carry them JSON-encoded twice. */
@@ -332,6 +335,7 @@ export function callCategory(name, argsRaw) {
   const args = argsOf(argsRaw);
   const raw = typeof argsRaw === 'string' ? argsRaw : JSON.stringify(argsRaw ?? '');
   if (tool === 'apply_patch') return rule(patchCategory(raw));
+  if (tool === 'patch') return rule(args?.mode === 'patch' || typeof args?.patch === 'string' ? patchCategory(String(args?.patch ?? raw)) : 'edit');
   if (EDITOR_TOOLS.test(tool)) return rule(args?.command === 'view' ? 'read' : args?.command === 'create' ? 'write' : 'edit');
   const command = commandOf(args, argsRaw);
   if (!command || !(SHELL_TOOLS.test(tool) || args)) return rule(UNSURE);

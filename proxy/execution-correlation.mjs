@@ -56,8 +56,8 @@ function longestCommonSubstringLength(a, b) {
 // stripped before comparing, or it dilutes even an exact match's score.
 // Claude Code additionally wraps Bash calls in a shell snapshot + eval carrying
 // `export RAYTRACE_CALL_ID=<id>\n<actual command>`.
-const SHELL_WRAPPER_PREFIX = /^\/bin\/(?:zsh|bash|sh)\s+-[a-z]+\s+/i;
-const HOOK_EXPORT_PREFIX = /^export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\s;]+/i;
+const SHELL_WRAPPER_PREFIX = /^(?:\/usr)?\/bin\/(?:zsh|bash|sh)\s+-[a-z]+\s+/i;
+const HOOK_EXPORT_PREFIX = /^export\s+raytrace_call_id=(['"]?)[^\s;"']{1,128}\1[\s;]+/i;
 const CLAUDE_EVAL_MARKER = /\beval\s+(['"])export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\r\n;]+([\s\S]*?)\1/i;
 
 // Common short pipeline/utility children (e.g. `tail -5`, `grep foo`, `wc -l`).

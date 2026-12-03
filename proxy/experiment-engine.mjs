@@ -13,7 +13,7 @@ const shortPath = (path) => path.trim().split('/').filter(Boolean).slice(-3).joi
 // did (file operations, or the underlying shell command) for human display.
 export function describeCall(argsRaw) {
   let script = String(argsRaw ?? '');
-  try { const parsed = JSON.parse(script); script = String(parsed.script ?? parsed.cmd ?? parsed.command ?? parsed.input ?? script); } catch { /* raw string args */ }
+  try { const parsed = JSON.parse(script); script = String(parsed.script ?? parsed.cmd ?? parsed.command ?? parsed.patch ?? parsed.input ?? script); } catch { /* raw string args */ }
   if (/apply_patch|\*\*\* Begin Patch/.test(script)) {
     const verbs = { Add: 'created', Update: 'edited', Delete: 'deleted' };
     const ops = [...script.matchAll(/\*{3} (Add|Update|Delete) File: ?([^\n"\\]+)/g)].map(([, verb, path]) => `${verbs[verb]} ${shortPath(path)}`);
