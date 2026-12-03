@@ -157,7 +157,7 @@ async function main() {
   const token = process.env.GITHUB_TOKEN;
   const [owner, name] = (process.env.GITHUB_REPOSITORY ?? 'RayTrace-Inc/RayTrace').split('/');
   const dryRun = process.argv.includes('--dry-run');
-  if (!token) throw new Error('GITHUB_TOKEN is required.');
+  if (!token) throw new Error('GITHUB_TOKEN is required (the workflow sets it from the LEADERBOARD_TOKEN secret).');
   const config = JSON.parse(readFileSync(new URL('../leaderboard.json', import.meta.url), 'utf8'));
   const repo = `repo:${owner}/${name}`;
   const pullRequests = await search(token, `${repo} is:pr is:merged merged:>=${config.start}`, `... on PullRequest {
@@ -168,9 +168,10 @@ async function main() {
   const rows = buildLeaderboard({ pullRequests, bugReports }, config);
   const body = renderLeaderboard(rows, config);
   if (dryRun) { process.stdout.write(body); return; }
-  // Only ever edits the configured board, never creates one: an automatic
-  // create once made a new board on every run. The board must be a discussion
-  // the Actions bot posted (it cannot edit discussions people posted).
+  // Only ever edits the configured board, never creates one (an automatic
+  // create once made a new board on every run). The built-in GITHUB_TOKEN
+  // cannot edit discussions at all, even ones it posted, so the workflow
+  // passes a maintainer's fine-grained token (LEADERBOARD_TOKEN).
   const { repository } = await graphql(token, `query($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) { discussion(number: $number) { id number body author { login } } } }`,
   { owner, name, number: config.leaderboardDiscussion });

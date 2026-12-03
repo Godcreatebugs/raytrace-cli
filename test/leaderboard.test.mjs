@@ -116,4 +116,7 @@ test('the board starts with its title and the checked-in config names one board'
   const real = JSON.parse(readFileSync(new URL('../.github/leaderboard.json', import.meta.url), 'utf8'));
   assert.ok(Number.isInteger(real.leaderboardDiscussion));
   assert.equal(real.leaderboardCategory, undefined);
+  const workflow = readFileSync(new URL('../.github/workflows/leaderboard.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /GITHUB_TOKEN: \$\{\{ secrets\.LEADERBOARD_TOKEN \}\}/);
+  assert.doesNotMatch(workflow, /ref: \$\{\{ github\.event\.pull_request/);
 });

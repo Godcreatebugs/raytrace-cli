@@ -17,11 +17,12 @@ on:
     - cron: '17 6 * * *'
   workflow_dispatch:
 
+# The board is written with LEADERBOARD_TOKEN, a maintainer's fine-grained
+# token limited to this repository (Discussions: read and write; Issues and
+# Pull requests: read). GitHub's built-in GITHUB_TOKEN can create discussions
+# but not edit them, even with discussions: write.
 permissions:
   contents: read
-  pull-requests: read
-  issues: read
-  discussions: write
 
 concurrency:
   group: leaderboard
@@ -41,4 +42,4 @@ jobs:
           node-version: '24'
       - run: node .github/scripts/leaderboard.mjs
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.LEADERBOARD_TOKEN }}
