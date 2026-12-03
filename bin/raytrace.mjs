@@ -123,6 +123,8 @@ AI features in the dashboard (summaries, recaps, Chain of thought), on your own 
   raytrace key                              which keys are set
   raytrace key openrouter [--remove]        set or remove your OpenRouter key
   raytrace key typesafe [--remove]          set or remove your TypeSafe (Jev) key
+  raytrace key local --url <url> --model <model> [--api-key <key>] [--remove]
+                                            set or remove a local OpenAI-compatible model for step summaries
 
 Your sign-in stays on this machine; raytrace auth logout removes it.`;
 
@@ -213,13 +215,35 @@ if (command === 'connect') {
   catch (error) { console.error(`raytrace connect: ${error.message}`); process.exit(1); }
 }
 
-// `raytrace key [openrouter|typesafe] [--remove]`: the keys the dashboard's AI features use.
+// `raytrace key [openrouter|typesafe|local]`: the keys/models the dashboard's AI features use.
 if (command === 'key') {
-  const args = rest.filter((arg) => arg !== '--remove');
-  if (rest.includes('--remove') && !args.length) { console.error('Usage: raytrace key <openrouter|typesafe> --remove'); process.exit(2); }
-  if (args.length > 1 || args[0]?.startsWith('-')) { console.error('Usage: raytrace key [openrouter|typesafe] [--remove]'); process.exit(2); }
+  const USAGE = 'Usage: raytrace key <openrouter|typesafe|local> [--url <url>] [--model <model>] [--api-key <key>] [--remove]';
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: rest,
+      strict: true,
+      allowPositionals: true,
+      options: {
+        remove: { type: 'boolean', default: false },
+        url: { type: 'string' },
+        model: { type: 'string' },
+        'api-key': { type: 'string' },
+      },
+    });
+  } catch {
+    console.error(USAGE);
+    process.exit(2);
+  }
+  const { values, positionals } = parsed;
+  if (values.remove && !positionals.length) { console.error(USAGE); process.exit(2); }
+  if (positionals.length > 1) { console.error(USAGE); process.exit(2); }
+  if (positionals[0] !== 'local' && (values.url || values.model || values['api-key'])) {
+    console.error(USAGE);
+    process.exit(2);
+  }
   const { keyCommand } = await import('../src/commands.mjs');
-  try { await keyCommand(args[0], { remove: rest.includes('--remove') }); process.exit(0); }
+  try { await keyCommand(positionals[0], values); process.exit(0); }
   catch (error) { console.error(`raytrace key: ${error.message}`); process.exit(1); }
 }
 
