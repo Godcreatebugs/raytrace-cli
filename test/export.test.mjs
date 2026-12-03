@@ -113,6 +113,8 @@ test('formats trace in JSON with expected structure and export metadata', async 
 test('exports a recorded exchange as OTLP through the command', async () => {
   const writer = openEvidenceStore(dbFile);
   const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;
+  writer.recordSnapshot({ sessionId: turnId, snapshot: { taken_on: 'tool', call_id: 'call_1', commit: 'abc', changed: true,
+    taken_at: new Date().toISOString(), changes: [{ path: 'src/example.js', status: 'M', added: 2, removed: 1 }] } });
   writer.close();
   const outFile = join(tempDir, 'trace-otlp.json');
   await exportCommand(turnId, { format: 'otlp', output: outFile });
@@ -122,6 +124,7 @@ test('exports a recorded exchange as OTLP through the command', async () => {
   assert.ok(request);
   assert.ok(tool);
   assert.equal(tool.parentSpanId, request.spanId);
+  assert.ok(tool.events.some((event) => event.name === 'runtime.file.change' && event.attributes.some((attribute) => attribute.key === 'file.path' && attribute.value.stringValue === 'src/example.js')));
 });
 
 test('exportCommand writes output file with mode 0o600 and refuses to overwrite', async () => {

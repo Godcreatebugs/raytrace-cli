@@ -175,7 +175,7 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
   const store = openEvidenceStore(dbPath, { readOnly: true });
   let trace;
   try {
-    const traces = await readTraces(store, { turnId: cleanId, includeHistory: true, evidence: true });
+    const traces = await readTraces(store, { turnId: cleanId, includeHistory: true, evidence: true, includeActivity: cleanFormat === 'otlp' });
     trace = traces.find((t) => t.id === cleanId) || traces[0];
   } finally {
     store.close();
