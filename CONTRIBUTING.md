@@ -74,6 +74,16 @@ Merged contributions earn points on a public
 get the chance to join the RayTrace team as remote, paid interns. The full
 announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discussions/186).
 
+> [!IMPORTANT]
+> **Every pull request must state the points it claims.** Fill in the
+> **Points** section of the pull request template: how many points, and why
+> (which wanted issue it closes or is part of, or the bug it fixes). **Pull
+> requests that don't claim points will be closed without review.**
+>
+> The number you claim is a request, not a promise. A maintainer confirms
+> every pull request's points with a `points:N` label before it merges, and
+> may give fewer, including `points:0`.
+
 | Contribution | Points |
 |---|---|
 | A PR that closes a [`wanted`](https://github.com/RayTrace-Inc/RayTrace/issues?q=is%3Aissue+is%3Aopen+label%3Awanted) issue | that issue's `points:N` label (3, 5 or 10) |
@@ -128,6 +138,9 @@ listed, open an issue before a large pull request.
 4. Run `npm test`, `npm run typecheck`, and `npm run build`.
 5. Open a pull request that says what changed and why, and links the issue.
    Screenshots help for dashboard changes.
+6. Fill in the template's **Points** section with the points you claim and
+   why. A pull request without it will be closed (see
+   [Internship challenge](#internship-challenge-)).
 
 ## Reporting bugs and proposing features
 
