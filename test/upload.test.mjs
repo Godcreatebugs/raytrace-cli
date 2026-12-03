@@ -48,6 +48,7 @@ test('packable excludes secrets, keys, and credentials while allowing source cod
     'credentials.json', 'sub/credentials.json', '.claude/credentials.json', '.claude/settings.json',
     'id_ecdsa', 'id_dsa', 'id_rsa', 'id_ed25519', 'service-account.json', 'service_account.json',
     '.raytrace/viewer-token', '.raytace/secret', '.secret_key', '.secrets.json', '.htpasswd',
+    'serviceAccountKey.json', 'config/serviceAccountKey.json', 'SERVICEACCOUNTKEY.JSON', '.git-credentials',
   ];
   for (const file of secretFiles) {
     assert.equal(packable(file), false, `Should exclude secret file: ${file}`);

@@ -86,9 +86,10 @@ const ID = /^rtp-[a-f0-9]{32}$/;
 // sandbox), and files that usually hold credentials.
 const EXCLUDED = new Set(['.git', '.raytace', '.raytrace', '.ssh', '.aws', '.azure', '.config', '.claude', 'node_modules', '.venv',
   '__pycache__', '.next', '.vinext', 'dist', 'coverage', '.wrangler', '.DS_Store']);
+// Lowercase only: packable() compares the lowercased file name.
 const SECRET_NAMES = new Set([
-  '.npmrc', '.netrc', '.pypirc', '.htpasswd', '.dockercfg', 'credentials', 'credentials.json', 'credentials.ini',
-  'auth.json', 'service-account.json', 'service_account.json', 'serviceAccountKey.json',
+  '.npmrc', '.netrc', '.pypirc', '.htpasswd', '.dockercfg', '.git-credentials', 'credentials', 'credentials.json', 'credentials.ini',
+  'auth.json', 'service-account.json', 'service_account.json', 'serviceaccountkey.json',
   'client_secret.json', 'client_secrets.json', 'token.json', 'id_rsa', 'id_dsa', 'id_ecdsa',
   'id_ed25519', 'id_ecdsa_sk', 'id_ed25519_sk', 'known_hosts',
 ]);
