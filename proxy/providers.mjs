@@ -76,7 +76,10 @@ export function localProviderConfig(env = process.env) {
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error('RAYTACE_LOCAL_URL must use http:// or https://.');
   }
-  const url = rawUrl.replace(/\/+$/, '');
+  if (parsed.username || parsed.password || parsed.hash) {
+    throw new Error('RAYTACE_LOCAL_URL must not contain credentials or a fragment; use RAYTACE_LOCAL_API_KEY for authentication.');
+  }
+  const url = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`;
   const apiKey = env.RAYTACE_LOCAL_API_KEY?.trim() || null;
   return { backend: 'local', url, model, apiKey };
 }
@@ -95,7 +98,9 @@ export async function requestLocalChatCompletion(
   if (system) messages.push({ role: 'system', content: system });
   messages.push({ role: 'user', content: user });
 
-  const response = await fetchImpl(`${localConfig.url}/chat/completions`, {
+  const endpoint = new URL(localConfig.url);
+  endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, '')}/chat/completions`;
+  const response = await fetchImpl(endpoint.toString(), {
     method: 'POST',
     headers,
     body: JSON.stringify({
