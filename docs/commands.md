@@ -129,7 +129,7 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 |---|---|
 | `raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]` | Compress and upload a local sandbox's recorded evidence to `https://app.raytracer.si`. |
 | `raytrace upload status` | Show your cloud plan's evidence storage usage. |
-| `raytrace export <trace-id> [--format markdown\|json] [--output <file>]` | Export a recorded trace to Markdown or JSON. |
+| `raytrace export <trace-id> [--format markdown\|json\|html] [--output <file>]` | Export a recorded trace to Markdown, JSON, or a single HTML file that works offline (handy for bug reports and PRs). |
 | `raytrace share <trace-id> [--fork]` | Create a time-limited cloud share link (`--fork` permits viewers to run isolated Playground replays without your credentials). |
 | `raytrace share --list` | List your active share links. |
 | `raytrace share --revoke <share-id>` | Revoke an active share link. |

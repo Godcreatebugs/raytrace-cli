@@ -3,8 +3,10 @@ import { resolve } from 'node:path';
 import { paths } from './paths.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { formatTraceHtml } from './export-html.mjs';
 
 const VERSION = '1.0.0';
+export const FORMATS = ['markdown', 'json', 'html'];
 
 function escapeHtml(str) {
   if (typeof str !== 'string') return '';
@@ -158,12 +160,12 @@ export function formatTraceMarkdown(trace) {
 
 export async function exportCommand(traceId, { format = 'markdown', output = null } = {}) {
   if (!traceId || !traceId.trim()) {
-    throw new Error('Trace ID is required. Usage: raytrace export <trace-id> [--format json|markdown] [--output <file>]');
+    throw new Error('Trace ID is required. Usage: raytrace export <trace-id> [--format json|markdown|html] [--output <file>]');
   }
   const cleanId = traceId.trim();
   const cleanFormat = format?.toLowerCase() ?? 'markdown';
-  if (cleanFormat !== 'markdown' && cleanFormat !== 'json') {
-    throw new Error(`Invalid format: ${format}. Expected 'markdown' or 'json'.`);
+  if (!FORMATS.includes(cleanFormat)) {
+    throw new Error(`Invalid format: ${format}. Expected 'markdown', 'json' or 'html'.`);
   }
 
   const dbPath = paths.database;
@@ -184,7 +186,9 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
     throw new Error(`Trace not found: ${cleanId}`);
   }
 
-  const content = cleanFormat === 'json' ? formatTraceJson(trace) : formatTraceMarkdown(trace);
+  const content = cleanFormat === 'json' ? formatTraceJson(trace)
+    : cleanFormat === 'html' ? formatTraceHtml(trace)
+      : formatTraceMarkdown(trace);
 
   if (output) {
     const outPath = resolve(output);
