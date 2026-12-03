@@ -110,6 +110,20 @@ test('formats trace in JSON with expected structure and export metadata', async 
   assert.ok(Array.isArray(data.trace.requests));
 });
 
+test('exports token counts saved by the proxy metrics collector', async () => {
+  const writer = openEvidenceStore(dbFile);
+  const record = createTestRecord('turn_metrics', 'sess_metrics');
+  record.metrics = { input: 15, output: 30, cost: 0, durationMs: 200 };
+  writer.recordExchange(record);
+  const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get(record.span_id).turn_id;
+  writer.close();
+  const json = JSON.parse(await exportCommand(turnId, { format: 'json' }));
+  assert.equal(json.trace.requests[0].input_tokens, 15);
+  assert.equal(json.trace.requests[0].output_tokens, 30);
+  const markdown = await exportCommand(turnId, { format: 'markdown' });
+  assert.match(markdown, /15 input · 30 output/);
+});
+
 test('exportCommand writes output file with mode 0o600 and refuses to overwrite', async () => {
   const writer = openEvidenceStore(dbFile);
   const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;

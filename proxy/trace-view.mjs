@@ -135,7 +135,9 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         instructions:payload.instructions??payload.system??null,tools:payload.tools??[],
         context:evidenceFor(payload,row.span_id).filter(item=>item.kind!=='tool result')});
     }
-    trace.requests.push({ id: row.span_id, model: row.request?.payload?.model || 'unknown', startedAt: row.timestamp, completedAt: row.completed_at || null, ...(row.metrics || requestMetrics(row)) });
+    const metrics = row.metrics || requestMetrics(row);
+    trace.requests.push({ id: row.span_id, model: row.request?.payload?.model || 'unknown', startedAt: row.timestamp, completedAt: row.completed_at || null,
+      ...metrics, input_tokens: metrics.input_tokens ?? metrics.input ?? null, output_tokens: metrics.output_tokens ?? metrics.output ?? null });
     // Rows are oldest-first, so the last request that produced text is the
     // turn's final answer, and the last completion is when the turn ended.
     trace.endedAt = row.completed_at || row.timestamp;
