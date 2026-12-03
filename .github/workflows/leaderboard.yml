@@ -1,0 +1,44 @@
+# Keeps the internship challenge leaderboard (discussion #185) current.
+# The script recomputes the whole board from GitHub each run, so any trigger
+# is safe to repeat; the daily run catches anything the event triggers missed.
+#
+# pull_request_target so merged fork PRs can update the discussion. That is
+# safe here only because this job checks out the base branch (the default for
+# pull_request_target) and reads PR metadata through the API: it never checks
+# out, installs or runs a PR's code. Keep it that way.
+name: Leaderboard
+
+on:
+  pull_request_target:
+    types: [closed, labeled, unlabeled]
+  issues:
+    types: [labeled, unlabeled]
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  discussions: write
+
+concurrency:
+  group: leaderboard
+  cancel-in-progress: false
+
+jobs:
+  update:
+    # PR events only matter once the PR is merged.
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node .github/scripts/leaderboard.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

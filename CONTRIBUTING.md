@@ -67,6 +67,34 @@ raytrace-cli/
 └── docs/                 # guides and screenshots
 ```
 
+## Internship challenge 🏆
+
+Merged contributions earn points on a public
+[leaderboard](https://github.com/RayTrace-Inc/RayTrace/discussions/185). The top 3
+get the chance to join the RayTrace team as remote, paid interns. The full
+announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discussions/186).
+
+| Contribution | Points |
+|---|---|
+| A PR that closes a [`wanted`](https://github.com/RayTrace-Inc/RayTrace/issues?q=is%3Aissue+is%3Aopen+label%3Awanted) issue | that issue's `points:N` label (3, 5 or 10) |
+| Part of a wanted feature (`Part of #N` in the PR) | up to the feature's points, set by a maintainer with a `points:N` label on the PR |
+| A PR that closes a `bug` issue | 2 |
+| A bug report a maintainer labels `bug:confirmed` | 1 |
+| Any other merged PR | 1 |
+
+- A `points:N` label on a PR always wins. Maintainers use it for partial
+  credit, and `points:0` for PRs that don't add real value.
+- Link the issue: `Closes #N` gets the feature's points automatically.
+- Comment on a wanted issue before you start, so two people don't build the
+  same thing.
+- PRs merged from December 3, 2026 count. Maintainers' PRs, bots and PRs
+  that are not merged don't.
+
+The board is recomputed from GitHub by
+[`.github/workflows/leaderboard.yml`](.github/workflows/leaderboard.yml)
+(scoring in [`.github/scripts/leaderboard.mjs`](.github/scripts/leaderboard.mjs),
+settings in [`.github/leaderboard.json`](.github/leaderboard.json)).
+
 ## Where help is needed
 
 These are real gaps, already named in the README. If an issue for the one you

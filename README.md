@@ -304,6 +304,12 @@ The project is MIT licensed. Useful places to help right now:
   evidence already do)
 - First-run setup of the local VM, and docs for new contributors
 
+🏆 **Internship challenge:** merged contributions earn points on our
+[leaderboard](https://github.com/RayTrace-Inc/RayTrace/discussions/185), and the top 3
+get the chance to join the team as remote, paid interns. See the
+[wanted features](https://github.com/RayTrace-Inc/RayTrace/issues?q=is%3Aissue+is%3Aopen+label%3Awanted)
+and the [rules](https://github.com/RayTrace-Inc/RayTrace/discussions/186).
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up a checkout, run the
 tests, and open a pull request. [Issues](https://github.com/Godcreatebugs/raytrace-cli/issues)
 are the place to start — look for `good first issue` and `help wanted`.
