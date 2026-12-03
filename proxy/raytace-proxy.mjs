@@ -13,11 +13,11 @@ import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
-import { providerConfig, routeRequest, selectModel } from './providers.mjs';
+import { providerConfig, routeRequest, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
 import { inspectStep, createStepRun, runDecision } from './step-lab.mjs';
 import { executeSequence } from './execution-runner.mjs';
 import { explanationRequest, parseExplanations } from './explanations.mjs';
-import { summaryRequest, parseSummary, resultText } from './summaries.mjs';
+import { summaryRequest, parseSummary, resultText, localSummaryRequest, formatLocalSummary, rulesSummaryRequest } from './summaries.mjs';
 import { fold as foldEvents, describeAll, undescribed, describeRequest, parseDescriptions, attributeMarked } from './exec-narrative.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
 import { readTraces as traceView } from './trace-view.mjs';
@@ -38,6 +38,8 @@ import { recordSignupPromptState, signupPromptStatus, validEmail } from './signu
 
 try { loadEnvFile(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 const routing = providerConfig();
+const localSummary = localProviderConfig();
+const rulesOnlySummaries = process.env.RAYTACE_SUMMARY_RULES_ONLY === '1';
 // Summaries default to the cheapest configured alias so per-step summarizing
 // (many small calls) doesn't rack up cost; override with RAYTACE_SUMMARY_MODEL.
 const summaryModel = process.env.RAYTACE_SUMMARY_MODEL
@@ -241,7 +243,9 @@ async function currentSummaryRequest(exchangeId) {
   const ownCalls = (entry.response?.output ?? []).filter((item) => item?.call_id);
   const contexts = db.toolCallContexts(ownCalls.map((item) => item.call_id));
   const ownResults = ownCalls.map((item) => ({ from: item.name, output: resultText(contexts.get(item.call_id)?.result) }));
-  return summaryRequest(entry, exchangeId, summaryModel, ownResults);
+  if (localSummary) return { backend: 'local', ...localSummaryRequest(entry, exchangeId, localSummary.model, ownResults) };
+  if (rulesOnlySummaries) return { backend: 'rules', ...rulesSummaryRequest(entry, exchangeId, ownResults) };
+  return { backend: 'openrouter', ...summaryRequest(entry, exchangeId, summaryModel, ownResults) };
 }
 // Chain of thought (step-attribution.mjs): why one tool call was made. Only
 // for prompts run in the sandbox (rtp- sessions); anything else is refused
@@ -664,7 +668,8 @@ const server = createServer(async (req, res) => {
   // version, or before the step's own result was known, is not served.
   if (req.method === 'GET' && summaryRoute) {
     const request = await currentSummaryRequest(summaryRoute[1]);
-    return json(200, { summary: request ? db.getSummary(request.key) : null, model: summaryModel });
+    const activeModel = localSummary ? localSummary.model : rulesOnlySummaries ? 'rules' : summaryModel;
+    return json(200, { summary: request ? db.getSummary(request.key) : null, model: activeModel });
   }
   const attributionRoute = req.url?.match(/^\/raytace\/attribution\/([A-Za-z0-9_.:-]{1,120})\/(\d{1,5})$/);
   if (req.method === 'GET' && attributionRoute) {
@@ -863,24 +868,50 @@ const server = createServer(async (req, res) => {
   }
   if (req.method === 'POST' && req.url === '/raytace/summaries') {
     try {
-      if (routing.mode !== 'openrouter') return json(400, { error: 'Summaries need an OpenRouter key. Add yours: raytrace key openrouter' });
+      if (!localSummary && !rulesOnlySummaries && routing.mode !== 'openrouter') {
+        return json(400, { error: 'Summaries need a local model (raytrace key local --url ... --model ...) or an OpenRouter key (raytrace key openrouter).' });
+      }
       const config = JSON.parse(requestBody);
       const request = await currentSummaryRequest(config.exchange_id);
       if (!request) return json(404, { error: 'Saved step not found.' });
       const cached = db.getSummary(request.key);
       if (cached) return json(200, cached);
+      if (request.backend === 'rules') {
+        db.putSummary(request.key, config.exchange_id, request.summary);
+        return json(200, request.summary);
+      }
       if (!pendingSummaries.has(request.key)) {
         if (pendingSummaries.size >= MAX_CONCURRENT_SUMMARIES) return json(409, { error: 'Too many summaries in flight. Try again shortly.' });
         const task = (async () => {
+          if (request.backend === 'local') {
+            const completion = await requestLocalChatCompletion(localSummary, {
+              system: request.system,
+              user: request.user,
+              maxTokens: request.maxTokens,
+            });
+            const result = formatLocalSummary(completion, localSummary.model);
+            db.putSummary(request.key, config.exchange_id, result);
+            return result;
+          }
           const routed = routeRequest(routing, { method: 'POST', url: '/v1/responses', headers: {} }, Buffer.from(JSON.stringify(request.payload)));
           const response = await invokeReplay({ headers: routed.headers, upstreamUrl: routed.url }, request.payload, new AbortController().signal);
-          const result = { ...parseSummary(response), model: summaryModel };
+          const result = { ...parseSummary(response), backend: 'openrouter', model: summaryModel };
           db.putSummary(request.key, config.exchange_id, result);
           return result;
         })();
         pendingSummaries.set(request.key, task);
       }
-      try { return json(200, await pendingSummaries.get(request.key)); } finally { pendingSummaries.delete(request.key); }
+      try {
+        return json(200, await pendingSummaries.get(request.key));
+      } catch (error) {
+        if (request.backend === 'local') {
+          console.warn(`Local summary skipped (server unavailable): ${error.message}`);
+          return json(200, { text: null, skipped: true, backend: 'local', reason: error.message });
+        }
+        throw error;
+      } finally {
+        pendingSummaries.delete(request.key);
+      }
     } catch (error) { console.error('Summary generation failed:', error); return json(400, { error: error.message }); }
   }
   if (req.method === 'POST' && req.url === '/raytace/step-runs') {

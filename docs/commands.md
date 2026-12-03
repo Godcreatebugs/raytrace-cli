@@ -143,6 +143,7 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 |---|---|
 | `raytrace mcp` | Run the stdio MCP server for Claude Code, Cursor, VS Code, or Codex (`npx -y @raytrace-cli/cli@latest mcp`). |
 | `raytrace codex [args...]` | Launch Codex routed through your local RayTrace proxy. |
-| `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`). |
+| `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`, `local`). |
 | `raytrace key openrouter [--remove]` | Set or remove your OpenRouter key (summaries, recaps, Chain of thought proposals). |
 | `raytrace key typesafe [--remove]` | Set or remove your TypeSafe (Jev) key (Chain of thought probability ranking and command severity). |
+| `raytrace key local --url <url> --model <model> [--api-key <key>] [--remove]` | Set or remove a local OpenAI-compatible server for step summaries. |

@@ -116,7 +116,12 @@ export type Descendant = {
   ended_at: string | null;
 };
 
-export type SummaryState = { status: 'loading' } | { status: 'ready'; text: string } | { status: 'error' };
+export type SummaryBackend = 'local' | 'openrouter' | 'rules';
+export type SummaryState =
+  | { status: 'loading' }
+  | { status: 'ready'; text: string; backend?: SummaryBackend; model?: string }
+  | { status: 'skipped' }
+  | { status: 'error' };
 
 /** One possible cause of a tool call (proxy/step-attribution.mjs). `key` is
  * the evidence id it rests on, or 'habit' / 'explore'. */
