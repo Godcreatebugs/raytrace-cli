@@ -146,16 +146,37 @@ export function parseSummary(response) {
 /** Build a compact input+cache key for a local OpenAI-compatible chat completion. */
 function compactSummaryInput(entry, exchangeId, ownResults) {
   const compacted = compactExchange(entry, exchangeId, ownResults);
-  let input = JSON.stringify(compacted);
-  const longest = [compacted.seen_before, ...(compacted.result ?? [])]
-    .filter(Boolean)
-    .sort((a, b) => b.excerpt.length - a.excerpt.length)[0];
-  if (input.length > MAX_INPUT_CHARS && longest) {
-    const overBy = input.length - MAX_INPUT_CHARS + 20;
-    longest.excerpt = `${longest.excerpt.slice(0, Math.max(0, longest.excerpt.length - overBy))}…`;
-    input = JSON.stringify(compacted);
+  if (JSON.stringify(compacted).length <= MAX_INPUT_CHARS) return JSON.stringify(compacted);
+  if (compacted.decision?.label) compacted.decision.label = String(compacted.decision.label).slice(0, 80);
+  const allResults = compacted.result ?? [];
+  // A large parallel call can contain more metadata than the entire budget.
+  // Bound the number of entries first, and say how many were omitted.
+  if (allResults.length > 32) {
+    compacted.result = allResults.slice(0, 32);
+    compacted.omitted_results = allResults.length - 32;
   }
-  return input;
+  const items = () => [compacted.seen_before, ...(compacted.result ?? [])].filter(Boolean);
+  for (const item of items()) item.from = String(item.from).slice(0, 30);
+  const originals = items().map((item) => item.excerpt);
+  const applyLimit = (limit) => items().forEach((item, index) => {
+    const text = originals[index];
+    item.excerpt = text.length > limit ? `${text.slice(0, limit)}…` : text;
+  });
+  if (JSON.stringify(compacted).length > MAX_INPUT_CHARS) {
+    let low = 0; let high = Math.max(0, ...originals.map((text) => text.length));
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      applyLimit(mid);
+      if (JSON.stringify(compacted).length <= MAX_INPUT_CHARS) low = mid;
+      else high = mid - 1;
+    }
+    applyLimit(low);
+    while (JSON.stringify(compacted).length > MAX_INPUT_CHARS && compacted.result?.length) {
+      compacted.result.pop();
+      compacted.omitted_results = (compacted.omitted_results ?? 0) + 1;
+    }
+  }
+  return JSON.stringify(compacted);
 }
 
 export function localSummaryRequest(entry, exchangeId, model, ownResults = []) {
