@@ -55,3 +55,26 @@ test('leaves unrelated and malformed payloads unchanged', () => {
   assert.deepEqual(normalizeChatCompletion({ stream: true, events: [null, { choices: {} }] }).output, []);
   assert.deepEqual(normalizeChatCompletion({ choices: [{ message: { content: null, tool_calls: [{ type: 'function' }] } }] }).output, []);
 });
+
+test('chat tool results link to their session call without changing the recorded messages', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'raytrace-chat-result-'));
+  const store = openEvidenceStore(join(directory, 'evidence.db'));
+  const exchange = (span, session, timestamp, messages, output) => ({
+    span_id: span, session_id: session, timestamp, completed_at: timestamp,
+    provider: 'openai', route: '/v1/chat/completions', method: 'POST',
+    request: { payload: { model: 'example', messages } },
+    response: { status: 200, payload: { output } },
+  });
+  try {
+    const call = { type: 'function_call', call_id: 'same-id', name: 'terminal', arguments: '{}' };
+    const prompt = [{ role: 'user', content: 'run the command' }];
+    store.recordExchange(exchange('a', 'session-a', '2026-01-01T00:00:00Z', prompt, [call]));
+    store.recordExchange(exchange('b', 'session-b', '2026-01-01T00:00:01Z', prompt, [call]));
+    const result = { role: 'tool', tool_call_id: 'same-id', content: 'command output' };
+    const messages = [...prompt, result];
+    store.recordExchange(exchange('c', 'session-a', '2026-01-01T00:00:02Z', messages, []));
+    assert.deepEqual(store.toolCallResult('same-id', { exchangeId: 'a' }), result);
+    assert.equal(store.toolCallResult('same-id', { exchangeId: 'b' }), null);
+    assert.deepEqual(store.exchangeRows({ history: true }).find((row) => row.span_id === 'c').request.payload.messages, messages);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});

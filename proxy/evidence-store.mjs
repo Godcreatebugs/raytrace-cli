@@ -353,11 +353,14 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       const answeredCalls = [];
       for (const [position, item] of items.entries()) {
         const payloadSha = putPayload(item);
-        insertContext.run(row.span_id, position, item?.role ?? null, item?.type ?? null, item?.call_id ?? null, payloadSha, previewOf(item));
+        const chatResult = inputKey === 'messages' && item?.role === 'tool' && typeof item.tool_call_id === 'string' && item.tool_call_id;
+        const resultId = chatResult || item?.call_id;
+        const kind = chatResult ? 'tool_result' : item?.type;
+        insertContext.run(row.span_id, position, item?.role ?? null, kind ?? null, resultId ?? null, payloadSha, previewOf(item));
         // A tool result the agent sends back is its report of what the call
         // did -- recorded on the call as a report, never as evidence.
-        if (item?.call_id && TOOL_RESULT_KINDS.includes(item?.type)) {
-          const call = selectAnsweredCall.get(item.call_id, sessionId, startedMs);
+        if (resultId && TOOL_RESULT_KINDS.includes(kind)) {
+          const call = selectAnsweredCall.get(resultId, sessionId, startedMs);
           if (call) { setReportedResult.run(payloadSha, call.id); answeredCalls.push(call.id); }
         }
       }
