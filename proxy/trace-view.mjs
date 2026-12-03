@@ -12,6 +12,7 @@ import { latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
 import { omitToolChunkIds, toolResultStatus, TOOL_RESULT_KINDS } from './tool-metadata.mjs';
 import { requestMetrics } from './request-metrics.mjs';
 import { describeCommand } from './exec-narrative.mjs';
+import { detectBuildInstallClaims } from './build-install-claims.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
 function toolKind(name) { const lower = name.toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
@@ -419,6 +420,7 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
     if(turnId && ['open','running'].includes(trace.status))trace.captureComplete=false;
     trace.captureHealth=await db.captureHealth?.(trace.sandboxId ?? trace.id,
     {since:Date.parse(trace.startedAt),until:Date.parse(trace.endedAt)});
+    trace.claimFlags = detectBuildInstallClaims(trace);
   }
   return result;
 }
