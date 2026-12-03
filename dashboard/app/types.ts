@@ -180,6 +180,8 @@ export type Trace = {
   events: TraceEvent[];
   evidence: ContextItem[];
   callVerifications?: CallVerification[];
+  /** Secrets masked in this trace's recorded requests (proxy/redact.mjs). */
+  redactions?: number;
 };
 
 /** One piece of context sent into a model request (a message, instructions,

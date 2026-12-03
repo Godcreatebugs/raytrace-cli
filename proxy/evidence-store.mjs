@@ -26,6 +26,7 @@ import { TOOL_RESULT_KINDS, toolResultFacts } from './tool-metadata.mjs';
 import { reportedOutcome, observedOutcome, combineOutcomes, payloadToText, extractFilePaths, pathsFromText, commandTextOf, clipText, runSearch, topFailureSignatures } from './search.mjs';
 import { failureSignature } from './failure-signature.mjs';
 import { callCategory } from './call-category.mjs';
+import { createRedactor } from './redact.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const toMs = (value) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : null; };
@@ -81,7 +82,15 @@ const PROCESS_FACTS = `
   EXISTS (SELECT 1 FROM runtime_events ev WHERE ev.process_id = p.id AND ev.event_kind = 'exec_succeeded') AS exec_ok,
   EXISTS (SELECT 1 FROM runtime_events ev WHERE ev.process_id = p.id AND ev.event_kind = 'exec_failed') AS exec_failed`;
 
-export function openEvidenceStore(file, { readOnly = false } = {}) {
+/**
+ * `redaction` configures the secret masking applied to everything the store
+ * writes (redact.mjs createRedactor options: enabled, envValues,
+ * extraPatterns). Prompts, tool arguments, tool results and recorded
+ * commands are masked before they reach the database, so nothing read back
+ * -- the dashboard, exports, uploads -- ever sees the original values.
+ */
+export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {}) {
+  const redactor = createRedactor(readOnly ? { enabled: false } : redaction);
   let journal = 'wal';
   let db;
   if (readOnly) {
@@ -326,8 +335,24 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
     return id;
   }
 
-  function recordExchange(row) {
-    if (!row?.span_id) return;
+  /** The exchange with every secret in its payloads and headers masked,
+   * and how many were masked, by type. */
+  function redactExchange(row) {
+    const counts = {};
+    const take = (value) => {
+      const result = redactor.redactValue(value);
+      for (const [type, n] of Object.entries(result.counts)) counts[type] = (counts[type] ?? 0) + n;
+      return result.value;
+    };
+    const side = (part) => (part ? { ...part, payload: take(part.payload ?? null), headers: take(part.headers ?? null) } : part);
+    const redacted = { ...row, request: side(row.request), response: side(row.response) };
+    const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
+    return { row: redacted, redactions: count ? { count, counts } : null };
+  }
+
+  function recordExchange(input) {
+    if (!input?.span_id) return;
+    const { row, redactions } = redactExchange(input);
     const request = row.request?.payload ?? null;
     const response = row.response?.payload ?? null;
     const inputKey = Array.isArray(request?.input) ? 'input' : Array.isArray(request?.messages) ? 'messages' : null;
@@ -346,7 +371,7 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       insertExchange.run(row.span_id, turnId, sessionId, row.provider ?? 'unknown', request?.model ?? null, startedMs, completedMs,
         row.response?.status ?? null, putPayload(envelope), responseSha, asJson(row.metrics), row.route ?? null, row.method ?? null,
         request?.tools === undefined ? null : putPayload(request.tools), inputKey,
-        asJson({ trace_id: row.trace_id ?? null, parent_span_id: row.parent_span_id ?? null,
+        asJson({ trace_id: row.trace_id ?? null, parent_span_id: row.parent_span_id ?? null, ...(redactions ? { redactions } : {}),
           request: { headers: row.request?.headers ?? null, bytes: row.request?.bytes ?? null, sha256: row.request?.sha256 ?? null },
           response: { headers: row.response?.headers ?? null, bytes: row.response?.bytes ?? null, sha256: row.response?.sha256 ?? null } }));
 
@@ -397,6 +422,8 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       timestamp: toIso(record.started_at_ms), completed_at: toIso(record.completed_at_ms),
       provider: record.provider, route: record.route, method: record.method,
       metrics: fromJson(record.metrics_json),
+      // Secrets masked in this exchange when it was recorded, by type.
+      redactions: transport.redactions ?? null,
       request: { headers: transport.request?.headers ?? null, bytes: transport.request?.bytes ?? null, sha256: transport.request?.sha256 ?? null, payload },
       response: { status: record.http_status, headers: transport.response?.headers ?? null, bytes: transport.response?.bytes ?? null,
         sha256: transport.response?.sha256 ?? null, payload: getPayload(record.response_sha) },
@@ -453,7 +480,10 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
 
   /** Appends one collector event, once: the stream is the container and the
    * sequence is the collector's own event id, so a replayed event is a no-op. */
-  function recordEvent({ sandboxId, processId = null, raw }) {
+  function recordEvent({ sandboxId, processId = null, raw: input }) {
+    // argv and other strings a process carried (a token on a command line)
+    // are masked like any other recorded text; ids and numbers are untouched.
+    const raw = input && typeof input === 'object' ? redactor.redactValue(input).value : input;
     const streamId = sourceStreamId(sandboxId, raw);
     const sequence = Number(raw?.event_id);
     if (!Number.isInteger(sequence) || sequence < 0) return null;
@@ -901,7 +931,7 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       sql += ' ORDER BY e.started_at_ms DESC LIMIT 1';
       const call = q(sql).get(...params);
       if (!call) return null;
-      const payloadSha = putPayload(resultItem);
+      const payloadSha = putPayload(redactor.redactValue(resultItem).value);
       setReportedResult.run(payloadSha, call.id);
       checkReported({ toolCallId: call.id });
       indexGuarded(() => indexCall(call.id));

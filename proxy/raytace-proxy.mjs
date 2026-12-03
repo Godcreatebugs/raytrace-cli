@@ -27,6 +27,7 @@ import { startGvisorForwarder } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
+import { redactionSettings } from './redact.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { typesafeConfig, systemOne } from './typesafe.mjs';
@@ -75,7 +76,11 @@ const jobs = new Map();
 const jobControllers = new Map();
 const dbFile = process.env.RAYTACE_DB || join(dirname(store), 'evidence.db');
 const archiveJsonl = process.env.RAYTACE_ARCHIVE_JSONL === '1';
-const db = openEvidenceStore(dbFile);
+// Secrets in prompts, tool calls and commands are masked before they are
+// stored (redact.mjs); RAYTACE_REDACT=off turns that off for local debugging.
+const redaction = redactionSettings(process.env);
+for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
+const db = openEvidenceStore(dbFile, { redaction: redaction.options });
 const allowedOrigins = new Set((process.env.RAYTACE_UI_ORIGINS || '').split(',').filter(Boolean));
 const trustedOrigin = (origin) => originAllowed(origin, allowedOrigins);
 const hash = (value) => createHash('sha256').update(value).digest('hex');

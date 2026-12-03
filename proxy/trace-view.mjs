@@ -137,6 +137,7 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         instructions:payload.instructions??payload.system??null,tools:payload.tools??[],
         context:evidenceFor(payload,row.span_id).filter(item=>item.kind!=='tool result')});
     }
+    if (row.redactions?.count) trace.redactions = (trace.redactions ?? 0) + row.redactions.count;
     const metrics = row.metrics || requestMetrics(row);
     trace.requests.push({ id: row.span_id, model: row.request?.payload?.model || 'unknown', startedAt: row.timestamp, completedAt: row.completed_at || null,
       ...metrics, input_tokens: metrics.input_tokens ?? metrics.input ?? null, output_tokens: metrics.output_tokens ?? metrics.output ?? null });

@@ -27,6 +27,8 @@
  * Redaction is idempotent: running it over already-redacted text changes
  * nothing, so it is safe to apply at every write.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 /** Marker used in place of a secret. */
 export const marker = (type) => `[REDACTED:${type}]`;
@@ -77,7 +79,7 @@ export const DEFAULT_RULES = [
 // around them: `NAME=value`, `name: value`, `"name": "value"`.
 const SECRET_WORDS = '(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|passwd|password|pwd|credentials?|auth[_-]?key)';
 const ASSIGNMENT = new RegExp(
-  `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*["']?\\s*(?::|=|:=|=>)\\s*["']?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]]{8,})`,
+  `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*["']?\\s*(?::|=|:=|=>)\\s*["']?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]\\\\]{8,})`,
   'gi',
 );
 
@@ -264,4 +266,50 @@ export function redact(text, options) {
 /** Like redact(), for any JSON-like value. Returns `{ value, count, counts }`. */
 export function redactValue(value, options) {
   return (options ? createRedactor(options) : defaultRedactor).redactValue(value);
+}
+
+const OFF = /^(?:0|false|off|no|disabled?)$/i;
+
+/**
+ * Redaction options from RayTrace's settings (`~/.raytrace/config.env` or
+ * the environment):
+ *
+ *   RAYTACE_REDACT=off               turn masking off, for local debugging
+ *   RAYTACE_REDACT_PATTERNS=<file>   extra patterns: a JSON array of regular
+ *                                    expressions, or of { "type", "pattern" }
+ *   RAYTACE_REDACT_ENV_FILES=<a,b>   .env files whose values are masked
+ *                                    exactly (default: ./.env)
+ *
+ * Never throws: a setting that cannot be read is reported in `warnings` and
+ * left out, so a typo costs that one rule, not the recording.
+ */
+export function redactionSettings(env = process.env, { cwd = process.cwd(), readFile = readFileSync } = {}) {
+  const warnings = [];
+  if (OFF.test(String(env.RAYTACE_REDACT ?? '').trim())) return { options: { enabled: false }, warnings };
+
+  let extraPatterns = [];
+  const patternsSetting = String(env.RAYTACE_REDACT_PATTERNS ?? '').trim();
+  if (patternsSetting) {
+    try {
+      const text = patternsSetting.startsWith('[') ? patternsSetting : readFile(resolve(cwd, patternsSetting), 'utf8');
+      const parsed = JSON.parse(text);
+      if (!Array.isArray(parsed)) throw new Error('expected a JSON array');
+      compileExtraPatterns(parsed);
+      extraPatterns = parsed;
+    } catch (error) {
+      warnings.push(`RAYTACE_REDACT_PATTERNS ignored: ${error.message}`);
+    }
+  }
+
+  const envValues = [];
+  const files = String(env.RAYTACE_REDACT_ENV_FILES ?? '.env').split(',').map((file) => file.trim()).filter(Boolean);
+  for (const file of files) {
+    try {
+      envValues.push(...envSecretValues(readFile(resolve(cwd, file), 'utf8')));
+    } catch (error) {
+      // The default ./.env is optional; a file the user named is not.
+      if (error.code !== 'ENOENT' || env.RAYTACE_REDACT_ENV_FILES) warnings.push(`RAYTACE_REDACT_ENV_FILES: cannot read ${file}: ${error.code ?? error.message}`);
+    }
+  }
+  return { options: { enabled: true, extraPatterns, envValues }, warnings };
 }

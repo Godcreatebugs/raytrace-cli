@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { redact, redactValue, createRedactor, envSecretValues, compileExtraPatterns, looksLikeSecretValue, shannonEntropy, marker } from './redact.mjs';
+import { redact, redactValue, createRedactor, envSecretValues, compileExtraPatterns, looksLikeSecretValue, shannonEntropy, marker, redactionSettings } from './redact.mjs';
 
 // Test secrets are assembled at runtime from obviously fake parts, so the
 // file itself never contains a string that secret scanners (or people
@@ -201,4 +201,40 @@ test('entropy separates generated values from words', () => {
   assert.ok(shannonEntropy(mixed(32, 17)) > 3.5);
   assert.equal(looksLikeSecretValue('correcthorsebattery'), false);
   assert.equal(looksLikeSecretValue(mixed(32, 17)), true);
+});
+
+test('settings: RAYTACE_REDACT=off turns masking off', () => {
+  for (const value of ['off', '0', 'false', 'no']) {
+    assert.deepEqual(redactionSettings({ RAYTACE_REDACT: value }, { readFile: () => { throw new Error('unused'); } }).options, { enabled: false });
+  }
+});
+
+test('settings: extra patterns from a JSON file or inline, .env values from the named files', () => {
+  const files = {
+    '/home/me/patterns.json': JSON.stringify(['ACME-\\d{6}', { type: 'ticket', pattern: 'TKT-\\d+' }]),
+    '/work/app/.env': 'API_TOKEN=plainwordsbutsecret\nDEBUG=true\n',
+  };
+  const readFile = (path) => { if (path in files) return files[path]; throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
+  const { options, warnings } = redactionSettings({ RAYTACE_REDACT_PATTERNS: '/home/me/patterns.json' }, { cwd: '/work/app', readFile });
+  assert.deepEqual(warnings, []);
+  assert.equal(options.enabled, true);
+  assert.equal(options.extraPatterns.length, 2);
+  assert.deepEqual(options.envValues, ['plainwordsbutsecret']);
+  const inline = redactionSettings({ RAYTACE_REDACT_PATTERNS: '["X-\\\\d{4}"]', RAYTACE_REDACT_ENV_FILES: '' }, { cwd: '/work/app', readFile });
+  assert.equal(inline.options.extraPatterns.length, 1);
+  assert.deepEqual(inline.options.envValues, []);
+});
+
+test('settings: a bad setting is reported and skipped, never thrown', () => {
+  const readFile = (path) => { if (path === '/p.json') return '{not json'; throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
+  const bad = redactionSettings({ RAYTACE_REDACT_PATTERNS: '/p.json', RAYTACE_REDACT_ENV_FILES: '/nope/.env' }, { cwd: '/', readFile });
+  assert.equal(bad.options.enabled, true);
+  assert.deepEqual(bad.options.extraPatterns, []);
+  assert.equal(bad.warnings.length, 2);
+  assert.match(bad.warnings[0], /RAYTACE_REDACT_PATTERNS ignored/);
+  assert.match(bad.warnings[1], /cannot read \/nope\/\.env: ENOENT/);
+  // The default ./.env is optional: no warning when it is missing.
+  assert.deepEqual(redactionSettings({}, { cwd: '/', readFile }).warnings, []);
+  const invalid = redactionSettings({ RAYTACE_REDACT_PATTERNS: '["(unclosed"]' }, { cwd: '/', readFile });
+  assert.match(invalid.warnings[0], /invalid redaction pattern/);
 });
