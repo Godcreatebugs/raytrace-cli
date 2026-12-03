@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  BOARD_TITLE, buildLeaderboard, cell, pickDiscussion, eligible, inWindow, pointsFromLabels, renderLeaderboard, sameBoard, scorePullRequest,
+  BOARD_TITLE, buildLeaderboard, cell, eligible, inWindow, pointsFromLabels, renderLeaderboard, sameBoard, scorePullRequest,
 } from '../.github/scripts/leaderboard.mjs';
 
 const config = {
@@ -111,13 +111,9 @@ test('table cells never break the table', () => {
   assert.equal(cell(null), '');
 });
 
-test('the board goes where this token can write: the configured discussion, else its own', () => {
-  const mine = { number: 185, title: BOARD_TITLE, viewerCanUpdate: false };
-  const bots = { number: 190, title: BOARD_TITLE, viewerCanUpdate: true };
-  const other = { number: 191, title: 'Something else', viewerCanUpdate: true };
-  assert.equal(pickDiscussion({ ...mine, viewerCanUpdate: true }, [bots]).number, 185);
-  assert.equal(pickDiscussion(mine, [other, bots]).number, 190);
-  assert.equal(pickDiscussion(mine, [other]), null);
-  assert.equal(pickDiscussion(null, []), null);
+test('the board starts with its title and the checked-in config names one board', () => {
   assert.equal(renderLeaderboard([], config).split('\n')[0], `# ${BOARD_TITLE}`);
+  const real = JSON.parse(readFileSync(new URL('../.github/leaderboard.json', import.meta.url), 'utf8'));
+  assert.ok(Number.isInteger(real.leaderboardDiscussion));
+  assert.equal(real.leaderboardCategory, undefined);
 });

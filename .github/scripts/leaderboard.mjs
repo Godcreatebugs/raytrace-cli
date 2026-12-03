@@ -100,7 +100,7 @@ export function renderLeaderboard(rows, config, now = new Date().toISOString()) 
     '',
     'The top 3 on this leaderboard get the chance to join the RayTrace team as **remote, paid interns**.',
     '',
-    `👉 **Rules, scoring and wanted features: #${config.rulesDiscussion}.** Ask questions there; this post is updated by a bot and locked.`,
+    `👉 **Rules, scoring and wanted features: #${config.rulesDiscussion}.** Please ask questions there: this post is rewritten automatically.`,
     '',
   ];
   if (!rows.length) {
@@ -168,40 +168,23 @@ async function main() {
   const rows = buildLeaderboard({ pullRequests, bugReports }, config);
   const body = renderLeaderboard(rows, config);
   if (dryRun) { process.stdout.write(body); return; }
-  const fields = 'id number title body url viewerCanUpdate';
+  // Only ever edits the configured board, never creates one: an automatic
+  // create once made a new board on every run. The board must be a discussion
+  // the Actions bot posted (it cannot edit discussions people posted).
   const { repository } = await graphql(token, `query($owner: String!, $name: String!, $number: Int!) {
-    repository(owner: $owner, name: $name) {
-      id
-      discussion(number: $number) { ${fields} }
-      discussionCategories(first: 25) { nodes { id slug } }
-      discussions(first: 50, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${fields} } }
-    } }`, { owner, name, number: config.leaderboardDiscussion });
-  let discussion = pickDiscussion(repository.discussion, repository.discussions.nodes);
-  if (!discussion) {
-    // The Actions token can edit only discussions it created, so it makes its own board.
-    const category = repository.discussionCategories.nodes.find((node) => node.slug === config.leaderboardCategory);
-    if (!category) throw new Error(`No discussion category "${config.leaderboardCategory}".`);
-    ({ createDiscussion: { discussion } } = await graphql(token, `mutation($repo: ID!, $category: ID!, $title: String!, $body: String!) {
-      createDiscussion(input: { repositoryId: $repo, categoryId: $category, title: $title, body: $body }) { discussion { ${fields} } } }`,
-    { repo: repository.id, category: category.id, title: BOARD_TITLE, body }));
-    console.log(`Created the leaderboard discussion #${discussion.number}: ${discussion.url}`);
-    return;
-  }
-  if (discussion.number !== config.leaderboardDiscussion) console.log(`#${config.leaderboardDiscussion} is not editable by this token; using #${discussion.number}.`);
-  if (sameBoard(discussion.body, body)) { console.log(`Leaderboard unchanged (#${discussion.number}).`); return; }
+    repository(owner: $owner, name: $name) { discussion(number: $number) { id number body author { login } } } }`,
+  { owner, name, number: config.leaderboardDiscussion });
+  const discussion = repository.discussion;
+  if (!discussion) throw new Error(`Leaderboard discussion #${config.leaderboardDiscussion} not found.`);
+  if (sameBoard(discussion.body, body)) { console.log(`Leaderboard #${discussion.number} unchanged.`); return; }
   await graphql(token, `mutation($id: ID!, $body: String!) { updateDiscussion(input: { discussionId: $id, body: $body }) { discussion { number } } }`,
-    { id: discussion.id, body });
+    { id: discussion.id, body }).catch((error) => {
+    throw new Error(`Could not edit #${discussion.number} (posted by ${discussion.author?.login ?? 'unknown'}): ${error.message}`);
+  });
   console.log(`Leaderboard #${discussion.number} updated: ${rows.length} contributor(s) from ${pullRequests.length} merged PR(s) and ${bugReports.length} bug report(s).`);
 }
 
 export const BOARD_TITLE = '🏆 Internship Challenge Leaderboard';
-
-/** The discussion to write the board into: the configured one if this token may edit
- * it, else the newest editable one with the board's title, else null (create one). */
-export function pickDiscussion(configured, recent) {
-  if (configured?.viewerCanUpdate) return configured;
-  return recent.find((node) => node.viewerCanUpdate && node.title === BOARD_TITLE) ?? null;
-}
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   main().catch((error) => { console.error(error.message); process.exit(1); });
