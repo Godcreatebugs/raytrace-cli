@@ -19,7 +19,6 @@ const DASHBOARD = process.env.RAYTRACE_DASHBOARD_URL || 'https://app.raytracer.s
 const MAX_COMMANDS = 30;
 const MAX_FILES = 40;
 const COMMAND_CHARS = 120;
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 
 // What a key or token looks like. A `name=value` match keeps the name.
 const SECRETS = [
@@ -67,7 +66,6 @@ export function summarize(trace) {
     for (const change of c.snapshot?.changes ?? []) {
       if (typeof change?.path === 'string') files.set(change.path, { status: change.status ?? null, added: change.added ?? null, removed: change.removed ?? null });
     }
-    if (c.kind === 'file' && WRITE_TOOLS.has(c.name) && typeof c.proposed === 'string' && !files.has(c.proposed)) files.set(c.proposed, { status: null });
   }
   let cost = null;
   for (const r of trace.requests ?? []) if (r.cost != null) cost = (cost ?? 0) + r.cost;

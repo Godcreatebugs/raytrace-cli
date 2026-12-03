@@ -26,6 +26,16 @@ test('the summary counts commands, failures, changed files and cost', () => {
   assert.ok(Math.abs(found.cost - 0.0334) < 1e-9);
 });
 
+test('proposed file edits are not reported as observed changes without a matching snapshot', () => {
+  const found = summarize(trace({ callVerifications: [
+    { kind: 'file', name: 'Write', proposed: 'not-run.js', verified: false },
+    { kind: 'file', name: 'Edit', proposed: 'unknown.js', verified: true },
+    { kind: 'file', name: 'Edit', proposed: 'intended.js', verified: true,
+      snapshot: { changes: [{ path: 'observed.js', status: 'M' }] } },
+  ] }));
+  assert.deepEqual(found.files.map((file) => file.path), ['observed.js']);
+});
+
 test('the comment is marked, puts failures first and keeps pipes inside the cell', () => {
   const body = formatReport(trace());
   assert.ok(body.startsWith(MARKER));
