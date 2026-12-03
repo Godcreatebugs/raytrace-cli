@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -216,7 +216,6 @@ test('removing a fork while creating aborts branch, leaves no orphan container, 
   assert.equal(evs.some((e) => e.action === 'branch' && e.kind === 'aborted'), true);
 
   // Creating another fork immediately after remove() must succeed without waiting.
-  h.releaseAction('branch', 'unused');
   await assert.doesNotReject(async () => {
     const next = await h.playground.create({ exchange_id: h.exchangeId, message: 'second run' });
     await h.waitForAction('branch', next.id);

@@ -377,7 +377,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
       if (!finalized && controller.signal.aborted) {
         job.status = 'cancelled';
         job.error = null;
-        if (job.check && ['pending', 'running', 'error'].includes(job.check.status)) job.check.status = 'skipped';
+        if (job.check) job.check.status = 'skipped';
         save(job);
       } else {
         // Never reached the check: the fork could not start, or was stopped before checking.
