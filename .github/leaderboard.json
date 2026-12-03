@@ -2,6 +2,7 @@
   "start": "2026-12-03",
   "end": null,
   "leaderboardDiscussion": 185,
+  "leaderboardCategory": "announcements",
   "rulesDiscussion": 186,
   "excluded": ["Godcreatebugs", "revanthchristober"],
   "points": {

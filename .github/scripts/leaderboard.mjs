@@ -168,14 +168,39 @@ async function main() {
   const rows = buildLeaderboard({ pullRequests, bugReports }, config);
   const body = renderLeaderboard(rows, config);
   if (dryRun) { process.stdout.write(body); return; }
+  const fields = 'id number title body url viewerCanUpdate';
   const { repository } = await graphql(token, `query($owner: String!, $name: String!, $number: Int!) {
-    repository(owner: $owner, name: $name) { discussion(number: $number) { id body } } }`,
-  { owner, name, number: config.leaderboardDiscussion });
-  const discussion = repository.discussion;
-  if (sameBoard(discussion.body, body)) { console.log('Leaderboard unchanged.'); return; }
+    repository(owner: $owner, name: $name) {
+      id
+      discussion(number: $number) { ${fields} }
+      discussionCategories(first: 25) { nodes { id slug } }
+      discussions(first: 50, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${fields} } }
+    } }`, { owner, name, number: config.leaderboardDiscussion });
+  let discussion = pickDiscussion(repository.discussion, repository.discussions.nodes);
+  if (!discussion) {
+    // The Actions token can edit only discussions it created, so it makes its own board.
+    const category = repository.discussionCategories.nodes.find((node) => node.slug === config.leaderboardCategory);
+    if (!category) throw new Error(`No discussion category "${config.leaderboardCategory}".`);
+    ({ createDiscussion: { discussion } } = await graphql(token, `mutation($repo: ID!, $category: ID!, $title: String!, $body: String!) {
+      createDiscussion(input: { repositoryId: $repo, categoryId: $category, title: $title, body: $body }) { discussion { ${fields} } } }`,
+    { repo: repository.id, category: category.id, title: BOARD_TITLE, body }));
+    console.log(`Created the leaderboard discussion #${discussion.number}: ${discussion.url}`);
+    return;
+  }
+  if (discussion.number !== config.leaderboardDiscussion) console.log(`#${config.leaderboardDiscussion} is not editable by this token; using #${discussion.number}.`);
+  if (sameBoard(discussion.body, body)) { console.log(`Leaderboard unchanged (#${discussion.number}).`); return; }
   await graphql(token, `mutation($id: ID!, $body: String!) { updateDiscussion(input: { discussionId: $id, body: $body }) { discussion { number } } }`,
     { id: discussion.id, body });
-  console.log(`Leaderboard updated: ${rows.length} contributor(s) from ${pullRequests.length} merged PR(s) and ${bugReports.length} bug report(s).`);
+  console.log(`Leaderboard #${discussion.number} updated: ${rows.length} contributor(s) from ${pullRequests.length} merged PR(s) and ${bugReports.length} bug report(s).`);
+}
+
+export const BOARD_TITLE = '🏆 Internship Challenge Leaderboard';
+
+/** The discussion to write the board into: the configured one if this token may edit
+ * it, else the newest editable one with the board's title, else null (create one). */
+export function pickDiscussion(configured, recent) {
+  if (configured?.viewerCanUpdate) return configured;
+  return recent.find((node) => node.viewerCanUpdate && node.title === BOARD_TITLE) ?? null;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
