@@ -238,7 +238,7 @@ if (command === 'key') {
   const { values, positionals } = parsed;
   if (values.remove && !positionals.length) { console.error(USAGE); process.exit(2); }
   if (positionals.length > 1) { console.error(USAGE); process.exit(2); }
-  if (positionals[0] && positionals[0] !== 'local' && (values.url || values.model || values['api-key'])) {
+  if (positionals[0] !== 'local' && (values.url || values.model || values['api-key'])) {
     console.error(USAGE);
     process.exit(2);
   }

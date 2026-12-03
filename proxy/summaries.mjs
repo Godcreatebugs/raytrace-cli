@@ -181,13 +181,17 @@ export function formatLocalSummary(completion, model) {
   };
 }
 
+const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;
+
 /** Deterministic rules-only summary with no model call, built from tool calls,
  * error lines, exit codes, and touched files (inspired by call-assessment.mjs rulesOnly). */
 export function rulesOnlySummary(entry, exchangeId, ownResults = []) {
   const compacted = compactExchange(entry, exchangeId, ownResults);
   const items = compacted.result ?? [];
   const tools = [...new Set(items.map((item) => item.from).filter(Boolean))];
-  const failedItem = items.find((item) => ERROR_LINE.test(item.excerpt || '') || /\bexit\s+[1-9]\d*/i.test(item.excerpt || ''));
+  const failedItem = items.find((item) =>
+    SHELL_TOOLS.test(item.from || '')
+    && (ERROR_LINE.test(item.excerpt || '') || /\bexit\s+[1-9]\d*/i.test(item.excerpt || '')));
   const fileMatch = items
     .map((item) => (item.excerpt || '').match(/(?:[\w./-]+\.(?:mjs|js|ts|tsx|jsx|py|go|rs|java|json|md|sql|sh|yml|yaml))/))
     .find(Boolean);

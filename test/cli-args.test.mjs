@@ -25,6 +25,8 @@ for (const args of [
   ['setup', '--purge'], ['uninstall', '--no-start'], ['status', 'extra'],
   ['auth', 'login', 'extra', '--x'], ['auth', 'status', 'extra'],
   ['auth', 'logout', '--yes'], ['key', '--remove'], ['key', 'openrouter', 'extra'],
+  ['key', '--url', 'http://127.0.0.1:11434/v1'],
+  ['key', '--model', 'qwen2.5:7b'],
   ['key', 'openrouter', '--url', 'http://127.0.0.1:11434/v1'],
   ['key', 'typesafe', '--model', 'qwen2.5:7b'],
   ['share', 'abc123', '--list'], ['share', '--list', '--revoke', 'abc123'],

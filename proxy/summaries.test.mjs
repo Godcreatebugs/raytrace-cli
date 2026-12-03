@@ -114,6 +114,12 @@ test('rulesOnlySummary and rulesSummaryRequest build deterministic zero-model su
   assert.equal(okSummary.reported_cost, 0);
   assert.match(okSummary.text, /Used Read touching src\/commands\.mjs\./);
 
+  const readWithErrorCode = rulesOnlySummary(okEntry, 'ex1b', [
+    { from: 'Read', output: 'if (!x) throw new Error("missing url in src/commands.mjs");' },
+  ]);
+  assert.doesNotMatch(readWithErrorCode.text, /Hit an issue/);
+  assert.match(readWithErrorCode.text, /Used Read touching src\/commands\.mjs\./);
+
   const errSummary = rulesOnlySummary(okEntry, 'ex2', [{ from: 'Bash', output: 'ok\nError: missing file foo.mjs\ndone' }]);
   assert.match(errSummary.text, /Hit an issue in Bash: Error: missing file foo\.mjs/);
 
