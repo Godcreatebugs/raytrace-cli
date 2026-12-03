@@ -17,6 +17,7 @@ import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { paths } from './paths.mjs';
 import { portInUse } from './proxy-process.mjs';
+import { windowsWslAdvice } from './windows-wsl.mjs';
 
 export const LIMA_VERSION = '2.2.1';
 // Lima's release archives for each host, and their SHA-256 from the release's SHA256SUMS.
@@ -107,7 +108,11 @@ export async function checks({ vmRunning = false, runInVm = null } = {}) {
   const row = (ok, label, detail, fix) => rows.push({ ok, label, detail, fix });
   const platform = process.platform;
 
-  if (platform === 'win32') row(null, 'platform', 'Windows: local sandboxes are experimental here (Lima on Windows is); the workable paths are WSL2 and cloud sandboxes: https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/windows.md');
+  if (platform === 'win32') {
+    const wsl = windowsWslAdvice();
+    row(false, 'platform', 'Native Windows cannot run the local sandbox VM; use a WSL2 Linux distribution or a cloud sandbox.', wsl.fix);
+    row(null, 'wsl', wsl.detail, wsl.fix);
+  }
   else if (platform !== 'darwin' && platform !== 'linux') row(false, 'platform', `${platform} is not supported for local sandboxes`);
 
   const lima = findLima();
