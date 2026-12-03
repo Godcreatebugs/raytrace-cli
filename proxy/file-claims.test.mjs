@@ -15,3 +15,15 @@ test('reports only unmatched paths when snapshots exist', () => {
   assert.deepEqual(checkFileClaims(text, [{ changes: [{ path: './src/a.js' }] }]), [{ path: 'src/b.js', observedSnapshots: 1 }]);
   assert.deepEqual(checkFileClaims(text, [{ changes: [{ path: 'src/a.js' }, { path: 'src/b.js' }] }]), []);
 });
+
+test('ignores questions, conditional statements and code samples', () => {
+  for (const text of [
+    'Updated `src/app.js`?',
+    'Updated `src/app.js` if the tests pass.',
+    'Updated `src/app.js` when requested.',
+    '```text\nUpdated `src/app.js`.\n```',
+    '~~~~text\nUpdated `src/app.js`.\n~~~~~',
+    '```text\nUpdated `src/app.js`.',
+  ]) assert.deepEqual(fileEditClaims(text), [], text);
+  assert.deepEqual(fileEditClaims('```text\nUpdated `sample.js`.\n```\nUpdated `real.js`.'), ['real.js']);
+});
