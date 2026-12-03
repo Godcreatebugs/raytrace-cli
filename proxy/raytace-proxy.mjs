@@ -3,6 +3,7 @@ import { requestMetrics } from './request-metrics.mjs';
 import { redact, parseSseResponse } from './capture.mjs';
 import { trustedOrigin as originAllowed, trustedRequest, hasToken, hasSession, sessionFor, sessionCookie, viewerTokenFor } from './request-policy.mjs';
 import { ensureToken } from './local-token.mjs';
+import { adaptHermesExchange } from './hermes-adapter.mjs';
 /** Local API recorder. Point a compatible client at http://127.0.0.1:8797. */
 import { createServer } from 'node:http';
 import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
@@ -929,39 +930,88 @@ const server = createServer(async (req, res) => {
   try { routed = routeRequest(routing, req, requestBody); }
   catch (error) { return json(400, { error: error.message }); }
   // OpenRouter runs on this proxy's own key; the other providers on the
-  // client's, which it brought with it.
+  // client's, which it brought with it (except sandbox bridge traffic when host holds OPENAI_API_KEY).
   if (routed.provider === 'openrouter' && !hasToken(req, apiToken)) return json(401, NOT_SIGNED_IN);
+  if (routed.provider === 'openai' && req.headers['x-raytace-bridge'] === '1' && hasToken(req, apiToken) && process.env.OPENAI_API_KEY?.trim()) {
+    routed.headers = { ...routed.headers, authorization: `Bearer ${process.env.OPENAI_API_KEY.trim()}` };
+  }
   const traceId = req.headers['x-raytace-trace-id'] || req.headers['x-request-id'] || randomUUID(); const started = new Date().toISOString(); const selectedProvider = routed.provider;
   const spanId = randomUUID();
   const sessionId = req.headers['x-raytace-session-id'];
   const sessionStartedAt = req.headers['x-raytace-session-started-at'];
-  const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rtp-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
+  const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rt[pf]-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
     ? { session_id: sessionId, session_started_at: new Date(sessionStartedAt).toISOString() } : fallbackSession;
+  const headerAgent = typeof req.headers['x-raytace-agent'] === 'string' && /^(claude|codex|hermes)$/i.test(req.headers['x-raytace-agent'].trim())
+    ? req.headers['x-raytace-agent'].trim().toLowerCase() : null;
   const requestPayload = routed.payload;
+  const abortController = new AbortController();
+  const onClose = () => { if (!res.writableEnded) abortController.abort(); };
+  res.on('close', onClose);
   try {
-    const response = await fetch(routed.url, { method: req.method, headers: routed.headers, body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : routed.body, duplex: 'half' });
-    const responseBody = Buffer.from(await response.arrayBuffer()); let responsePayload = null;
-    const contentType = response.headers.get('content-type') || '';
-    if (responseBody.length <= maxBodyBytes) {
-      if (contentType.includes('application/json')) try { responsePayload = JSON.parse(responseBody); } catch { /* record hash */ }
-      else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
-    }
-    const replayHeaders = routed.headers;
-    if (requestPayload && responsePayload && req.url.endsWith('/responses') && response.ok) {
-      liveExchanges.set(spanId, { payload: requestPayload, response: responsePayload, provider: selectedProvider, route: req.url, upstreamUrl: routed.url, headers: replayHeaders });
-      while (liveExchanges.size > 10) liveExchanges.delete(liveExchanges.keys().next().value);
-      setTimeout(() => liveExchanges.delete(spanId), 30 * 60 * 1000).unref();
-    }
-    const completedAt = new Date().toISOString();
-    const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: responsePayload } });
-    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBody.length, sha256: hash(responseBody), payload: responsePayload && redact(responsePayload) } });
+    const response = await fetch(routed.url, {
+      method: req.method,
+      headers: routed.headers,
+      body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : routed.body,
+      duplex: 'half',
+      signal: abortController.signal,
+    });
     // fetch decodes compressed bodies; original encoding/length no longer apply.
     const downstreamHeaders = Object.fromEntries(response.headers);
     delete downstreamHeaders['content-encoding'];
     delete downstreamHeaders['transfer-encoding'];
-    downstreamHeaders['content-length'] = String(responseBody.length);
-    res.writeHead(response.status, downstreamHeaders); res.end(responseBody);
-  } catch (error) { await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null }); res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
+    delete downstreamHeaders['content-length'];
+    delete downstreamHeaders['connection'];
+    delete downstreamHeaders['keep-alive'];
+    res.writeHead(response.status, downstreamHeaders);
+
+    const hasher = createHash('sha256');
+    const chunks = [];
+    let totalBytes = 0;
+    if (response.body) {
+      const reader = response.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.from(value);
+        hasher.update(buf);
+        totalBytes += buf.length;
+        if (totalBytes <= maxBodyBytes) chunks.push(buf);
+        res.write(buf);
+      }
+    }
+
+    const responseBody = Buffer.concat(chunks);
+    let responsePayload = null;
+    const contentType = response.headers.get('content-type') || '';
+    if (totalBytes <= maxBodyBytes) {
+      if (contentType.includes('application/json')) try { responsePayload = JSON.parse(responseBody); } catch { /* record hash */ }
+      else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
+    }
+    const adapted = adaptHermesExchange({ route: req.url, request: requestPayload, response: responsePayload, status: response.status });
+    const storedRequest = adapted.request;
+    const storedResponse = adapted.response;
+    const agentName = headerAgent || (adapted.adapted ? 'hermes' : null);
+    const replayHeaders = routed.headers;
+    if (storedRequest && storedResponse && req.url.endsWith('/responses') && response.ok) {
+      liveExchanges.set(spanId, { payload: storedRequest, response: storedResponse, provider: selectedProvider, route: req.url, upstreamUrl: routed.url, headers: replayHeaders });
+      while (liveExchanges.size > 10) liveExchanges.delete(liveExchanges.keys().next().value);
+      setTimeout(() => liveExchanges.delete(spanId), 30 * 60 * 1000).unref();
+    }
+    const completedAt = new Date().toISOString();
+    const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: storedResponse } });
+    await record({ ...session, ...(agentName ? { agent_name: agentName } : {}), metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: storedRequest && redact(storedRequest) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: totalBytes, sha256: hasher.digest('hex'), payload: storedResponse && redact(storedResponse) } });
+    res.end();
+  } catch (error) {
+    await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
+    if (!res.headersSent) {
+      res.writeHead(502, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId }));
+    } else {
+      res.destroy(error);
+    }
+  } finally {
+    res.off('close', onClose);
+  }
 });
 server.on('error', (error) => {
   if (error.code === 'EADDRINUSE') console.error(`RayTrace proxy could not start: port ${port} is already in use. Stop the existing proxy, then try again.`);
@@ -1015,5 +1065,12 @@ function recordExit(row) {
     endedMs: row.ended_ms ?? null, exit_code: row.exit_code ?? null, signal: row.signal ?? null });
 }
 // Local sandboxes' Claude Code transcripts (raytrace sandbox create --local).
-startSandboxBridge({ dataDir, port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799), ingest: ingestFromSandbox });
+startSandboxBridge({
+  dataDir,
+  port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799),
+  ingest: ingestFromSandbox,
+  proxyPort: () => server.address()?.port ?? port,
+  apiToken,
+  identity: () => ({ mode: routing.mode, default_model: routing.defaultModel }),
+});
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { try { gvisorForwarder?.stop(); db.close(); } finally { process.exit(0); } });
