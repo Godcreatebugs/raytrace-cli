@@ -112,7 +112,7 @@ Traces, sharing & PR reports:
   raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]
                                             upload a local sandbox's evidence to https://app.raytracer.si
   raytrace upload status                    show cloud evidence storage usage
-  raytrace export <trace-id> [--format markdown|json] [--output <file>]
+  raytrace export <trace-id> [--format markdown|json|otlp] [--output <file>]
                                             export a recorded trace to Markdown or JSON
   raytrace share <trace-id> [--fork]        create a time-limited cloud share link
   raytrace share --list | --revoke <id>     list or revoke active share links
@@ -402,17 +402,17 @@ if (command === 'export') {
       output: { type: 'string' },
     } });
   } catch (error) {
-    console.error(`${error.message}\n\nUsage: raytrace export <trace-id> [--format json|markdown] [--output <file>]`);
+    console.error(`${error.message}\n\nUsage: raytrace export <trace-id> [--format json|markdown|otlp] [--output <file>]`);
     process.exit(2);
   }
   const [traceId, ...extra] = parsed.positionals;
   if (!traceId || extra.length > 0) {
-    console.error('Usage: raytrace export <trace-id> [--format json|markdown] [--output <file>]');
+    console.error('Usage: raytrace export <trace-id> [--format json|markdown|otlp] [--output <file>]');
     process.exit(2);
   }
   const format = parsed.values.format ?? 'markdown';
-  if (format !== 'markdown' && format !== 'json') {
-    console.error(`Invalid format: ${format}. Expected 'markdown' or 'json'.`);
+  if (!['markdown', 'json', 'otlp'].includes(format)) {
+    console.error(`Invalid format: ${format}. Expected 'markdown', 'json' or 'otlp'.`);
     process.exit(2);
   }
   const { exportCommand } = await import('../src/export.mjs');

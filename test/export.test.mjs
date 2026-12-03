@@ -110,6 +110,20 @@ test('formats trace in JSON with expected structure and export metadata', async 
   assert.ok(Array.isArray(data.trace.requests));
 });
 
+test('exports a recorded exchange as OTLP through the command', async () => {
+  const writer = openEvidenceStore(dbFile);
+  const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;
+  writer.close();
+  const outFile = join(tempDir, 'trace-otlp.json');
+  await exportCommand(turnId, { format: 'otlp', output: outFile });
+  const spans = JSON.parse(readFileSync(outFile, 'utf8')).resourceSpans[0].scopeSpans[0].spans;
+  const request = spans.find((s) => s.name === 'chat claude-3-5-sonnet');
+  const tool = spans.find((s) => s.name === 'execute_tool bash');
+  assert.ok(request);
+  assert.ok(tool);
+  assert.equal(tool.parentSpanId, request.spanId);
+});
+
 test('exportCommand writes output file with mode 0o600 and refuses to overwrite', async () => {
   const writer = openEvidenceStore(dbFile);
   const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;
