@@ -100,8 +100,9 @@ raytrace open                               # run in another terminal to open th
 ```
 
 - The sandbox is named after the folder. Use `--name my-box` to choose the name.
-- Use `--codex` instead of `--claude` to start Codex, or leave both off for a
-  plain shell where you run `claude` or `codex` yourself.
+- Use `--codex` or `--hermes` instead of `--claude` to start Codex or Hermes Agent,
+  or leave all off (or pass `--none`) for a plain shell where you run `claude`, `codex`, or `hermes` yourself.
+- Pass `--agent hermes` on `raytrace sandbox create --local` to save Hermes as the default agent for `raytrace connect <name>`.
 - `connect` prints a link to the dashboard showing only this sandbox's prompts.
   Run `raytrace open` to open the full local dashboard and sign your browser in.
   The dashboard is at `http://127.0.0.1:8797` by default. If you set
@@ -175,11 +176,12 @@ cloud, `raytrace upload logs --sandbox my-box` sends them to
 
 ### Inside the sandbox
 
-Claude Code and Codex are preinstalled. `--claude` starts Claude Code with
-`--dangerously-skip-permissions`, and `--codex` starts Codex with
-`--dangerously-bypass-approvals-and-sandbox`. The sandbox's own settings, which
-the agent can't change, make this the default too, so typing `claude` or
-`codex` yourself works the same way. The sandbox is what keeps the agent
+Claude Code, Codex, and Hermes Agent are preinstalled. `--claude` starts Claude Code with
+`--dangerously-skip-permissions`, `--codex` starts Codex with
+`--dangerously-bypass-approvals-and-sandbox`, and `--hermes` starts Hermes Agent with `--yolo`.
+The sandbox's own settings, which
+the agent can't change, make this the default too, so typing `claude`,
+`codex`, or `hermes` yourself works the same way. The sandbox is what keeps the agent
 contained, and every command is recorded.
 
 Files a project's owner restricts in the dashboard (**Initial scan**) can't be

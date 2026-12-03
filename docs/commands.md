@@ -82,7 +82,7 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
 
 | Command | Description |
 |---|---|
-| `raytrace connect [id] [--local] [--claude \| --codex]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude` or `--codex` launches that agent directly. |
+| `raytrace connect [id] [--local] [--claude \| --codex \| --hermes \| --none]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, or `--hermes` launches that agent directly (or auto-launches the sandbox's `--agent`). |
 | `raytrace sandbox list [--local]` | List live sandboxes with status, size, master, env profile, and parent lineage. |
 | `raytrace sandbox start [id] [--size small\|medium\|large]` | Start a stopped or archived sandbox (optionally resizing on cloud). |
 | `raytrace sandbox stop [id]` | Stop a running sandbox while keeping its files. |
@@ -143,6 +143,7 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 |---|---|
 | `raytrace mcp` | Run the stdio MCP server for Claude Code, Cursor, VS Code, or Codex (`npx -y @raytrace-cli/cli@latest mcp`). |
 | `raytrace codex [args...]` | Launch Codex routed through your local RayTrace proxy. |
+| `raytrace hermes [args...]` | Launch Hermes Agent routed through your local RayTrace proxy. |
 | `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`). |
 | `raytrace key openrouter [--remove]` | Set or remove your OpenRouter key (summaries, recaps, Chain of thought proposals). |
 | `raytrace key typesafe [--remove]` | Set or remove your TypeSafe (Jev) key (Chain of thought probability ranking and command severity). |

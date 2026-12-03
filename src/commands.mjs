@@ -253,6 +253,20 @@ export async function codex(args) {
   await new Promise((done) => child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); done(); }));
 }
 
+// ------------------------------------------------------------------ hermes
+
+export async function hermes(args) {
+  const config = readConfig();
+  if (!config.OPENROUTER_API_KEY && !config.OPENAI_API_KEY && !process.env.OPENAI_API_KEY) {
+    say('`raytrace hermes` needs an OpenRouter key (`raytrace setup --openrouter-key <key>`) or `OPENAI_API_KEY`.');
+    process.exitCode = 1;
+    return;
+  }
+  if (!(await healthy(portOf(config)))) await startCommand();
+  const child = spawn(process.execPath, [paths.hermes, ...args], { stdio: 'inherit', env: proxyEnv(config) });
+  await new Promise((done) => child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); done(); }));
+}
+
 // ------------------------------------------------------------------ hook
 
 /** Called by Claude Code on each hook event; must stay fast and silent. */

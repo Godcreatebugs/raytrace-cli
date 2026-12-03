@@ -222,21 +222,25 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, skipped, total, archive }) {
+export async function create(name, { root, files, skipped, total, archive, agent = null }) {
   ensureVm();
+  if (agent && !AGENTS[agent]) {
+    throw new Error(`Unknown agent "${agent}". Choose one of: ${Object.keys(AGENTS).join(', ')}.`);
+  }
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
   projects(['create', id, '--archive', '-'], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
-  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString() } });
+  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(agent ? { agent } : {}) } });
   projects(['start', id]);
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
   projects(['set-token', id], { input: token });
   await ensureBridge();
+  const label = agent ? AGENTS[agent].name : 'Claude Code, Codex, and Hermes';
   say(`\nLocal sandbox ${name} (${id}) is running.`);
-  say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
+  say(`${label} sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.`);
   say(`Open it:  raytrace connect ${name}`);
 }
 
@@ -286,6 +290,7 @@ export async function branch(parentRef, {
       root: inheritWorkspace ? (parent.root ?? null) : null,
       token,
       created: now,
+      ...(parent.agent ? { agent: parent.agent } : {}),
       parent_sandbox_id: parentId,
       parent_sandbox_name: parent.name,
       parent_turn_id: parentTurnId || null,
@@ -528,12 +533,14 @@ export async function shell(id, { agent } = {}) {
   ensureVm();
   startWithHook(id);
   await ensureBridge();
-  const { name } = registry()[id];
-  say(agent ? `Connected to ${name}, starting ${AGENTS[agent].name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.`
-    : `Connected to ${name}. Run \`claude\` (or codex) here; exit to leave. The sandbox keeps running.`);
+  const box = registry()[id];
+  const { name } = box;
+  const resolvedAgent = agent === 'none' ? undefined : (agent ?? (box?.agent && AGENTS[box.agent] ? box.agent : undefined));
+  say(resolvedAgent ? `Connected to ${name}, starting ${AGENTS[resolvedAgent].name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.`
+    : `Connected to ${name}. Run \`claude\`, \`codex\`, or \`hermes\` here; exit to leave. The sandbox keeps running.`);
   say(`Its prompts, and only its: ${promptsLink(id)}`);
   say('Recorded commands, files and connections: raytrace open, then Sandbox evidence\n');
-  projects(['shell', id, ...(agent ? ['--agent', agent] : [])], { inherit: true, check: false });
+  projects(['shell', id, ...(resolvedAgent ? ['--agent', resolvedAgent] : [])], { inherit: true, check: false });
   say(`\nLeft ${name}. It is still running. Back in: raytrace connect ${name}   Stop it: raytrace sandbox stop ${name}`);
   await maybeStarPrompt();
 }

@@ -520,7 +520,17 @@ export async function envProfile(id, profileRef, flags = {}) {
   say(`Env profile on ${targetId}: ${prof.name} (${prof.id}) · keys: ${(prof.keys || []).join(', ') || '(empty)'}`);
 }
 
+export function validateAgent(agent) {
+  if (agent === undefined || agent === null || agent === '') return null;
+  const clean = String(agent).trim().toLowerCase();
+  if (!AGENTS[clean]) {
+    throw new UsageError(`agent must be one of: ${Object.keys(AGENTS).join(', ')}.`);
+  }
+  return clean;
+}
+
 export async function create(flags) {
+  const agent = validateAgent(flags.agent);
   if (flags.from && flags['from-master']) {
     throw new UsageError('Pick one: --from <parent-id> or --from-master <master>.');
   }
@@ -558,7 +568,7 @@ export async function create(flags) {
   if (flags.local) await local.preflight(flags, { confirm, interactive });
   const project = root ? listProject(root) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) });
+  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files), ...(agent ? { agent } : {}) });
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();
@@ -740,8 +750,11 @@ export function betaExpiryWarning(beta, id, now = Date.now()) {
  * `raytrace connect <id>` and `raytrace sandbox shell [id]` are the same thing. */
 export async function shell(id, flags = {}) {
   if (!interactive()) throw new Error('Connecting to a sandbox needs a terminal.');
+  const explicitAgent = flags.agent === 'none' ? 'none' : validateAgent(flags.agent);
   // With no id and no cloud sign-in, the one local sandbox is the likely one.
-  if (flags.local || local.isLocal(id) || (!id && Object.keys(local.registry()).length && !account())) return local.shell(id, { agent: flags.agent });
+  if (flags.local || local.isLocal(id) || (!id && Object.keys(local.registry()).length && !account())) {
+    return local.shell(id, { agent: explicitAgent ?? undefined });
+  }
   id = await pickId(id);
   try {
     const warning = betaExpiryWarning(await betaStatus(), id);
@@ -767,9 +780,9 @@ export async function shell(id, flags = {}) {
       });
     });
     req.on('upgrade', (_response, socket, head) => {
-      const agent = AGENTS[flags.agent];
+      const agent = explicitAgent === 'none' ? undefined : AGENTS[explicitAgent];
       say(agent ? `Connected to ${id}, starting ${agent.name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.\n`
-        : `Connected to ${id}. Run \`claude\` (or codex) here; exit to leave. The sandbox keeps running.\n`);
+        : `Connected to ${id}. Run \`claude\`, \`codex\`, or \`hermes\` here; exit to leave. The sandbox keeps running.\n`);
       if (head.length) stdout.write(head);
       // The API's shell takes no command: the agent is started by typing it, which the terminal holds until the shell reads it.
       if (agent) socket.write(`${agent.command}\r`);

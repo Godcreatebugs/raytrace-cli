@@ -26,7 +26,7 @@ Get started in the cloud:
   1. raytrace auth login             sign in, or create your account, in the browser
   2. raytrace sandbox create         from a Git repository: upload it to a new sandbox
   3. raytrace connect <sandbox-id> --claude
-                                     a terminal in it, with Claude Code running (or --codex)
+                                     a terminal in it, with Claude Code running (--codex / --hermes)
 
 Authentication:
   raytrace auth login|status|logout         your RayTrace sign-in
@@ -39,8 +39,8 @@ Models and spend:
                                             sandbox on RayTrace's models: its spend against its cap
 
 Sandboxes (cloud or --local):
-  raytrace sandbox create [--local] [--name <name>] [--size small|medium|large]
-      [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+  raytrace sandbox create [--local] [--name <name>] [--agent claude|codex|hermes]
+      [--size small|medium|large] [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
       [--model <id> [--model-policy pinned|catalog] [--max-model-spend 25|none]]
                                             create a sandbox from the current Git repository
                                             (--model: its agents run on RayTrace's models, billed
@@ -55,9 +55,10 @@ Sandboxes (cloud or --local):
                                             create a child sandbox from a parent (--inherit is an
                                             exact comma-separated set: workspace, env, secrets,
                                             auth, or none; defaults to workspace,env)
-  raytrace connect [id] [--local] [--claude|--codex]
+  raytrace connect [id] [--local] [--claude|--codex|--hermes|--none]
                                             open a shell (alias: raytrace sandbox shell [id]);
-                                            --claude or --codex launches that agent directly
+                                            --claude, --codex, or --hermes launches that agent
+                                            directly (or auto-launches the sandbox's --agent)
   raytrace sandbox list [--local]           list live sandboxes with status, master, env & lineage
   raytrace sandbox start [id] [--size small|medium|large]
                                             start a stopped or archived sandbox (optionally resize)
@@ -104,9 +105,10 @@ Env profiles (cloud, encrypted at rest, injected at exec time only):
   raytrace env-profile delete <id-or-name> [--yes]
                                             delete a profile and detach it from sandboxes
 
-Use from your editor's agent (VS Code, Cursor, Claude Code, Codex, any MCP client):
+Use from your editor's agent (VS Code, Cursor, Claude Code, Codex, Hermes, any MCP client):
   raytrace mcp                              MCP server on stdio (npx -y @raytrace-cli/cli@latest mcp)
   raytrace codex [args...]                  launch Codex routed through your local RayTrace proxy
+  raytrace hermes [args...]                 launch Hermes Agent routed through your local RayTrace proxy
 
 Traces, sharing & PR reports:
   raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]
@@ -190,8 +192,9 @@ if (command === '--code' || command.startsWith('--code=') || command === 'code')
 
 const commands = await import('../src/commands.mjs');
 
-// `codex` passes everything after it straight to Codex.
+// `codex` and `hermes` pass everything after them straight to the agent CLI.
 if (command === 'codex') { await commands.codex(rest); process.exit(); }
+if (command === 'hermes') { await commands.hermes(rest); process.exit(); }
 
 if (command === 'auth') {
   const auth = await import('../src/auth.mjs');
@@ -204,13 +207,13 @@ if (command === 'auth') {
 
 // `raytrace connect <id>`: the sandbox's terminal, by the id the dashboard shows.
 if (command === 'connect') {
-  const agents = ['claude', 'codex'].filter((agent) => rest.includes(`--${agent}`));
+  const agents = ['claude', 'codex', 'hermes', 'none'].filter((agent) => rest.includes(`--${agent}`));
   const flags = { local: rest.includes('--local'), agent: agents[0] };
-  const args = rest.filter((arg) => !['--local', '--claude', '--codex'].includes(arg));
-  if (args.length > 1 || args[0]?.startsWith('-') || agents.length > 1) { console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex]'); process.exit(2); }
+  const args = rest.filter((arg) => !['--local', '--claude', '--codex', '--hermes', '--none'].includes(arg));
+  if (args.length > 1 || args[0]?.startsWith('-') || agents.length > 1) { console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --hermes | --none]'); process.exit(2); }
   const sandbox = await import('../src/sandbox.mjs');
   try { await sandbox.shell(args[0], flags); process.exit(0); }
-  catch (error) { console.error(`raytrace connect: ${error.message}`); process.exit(1); }
+  catch (error) { console.error(`raytrace connect: ${error.message}`); process.exit(error?.exitCode || 1); }
 }
 
 // `raytrace key [openrouter|typesafe] [--remove]`: the keys the dashboard's AI features use.
@@ -243,6 +246,11 @@ if (command === 'sandbox') {
     parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
       yes: { type: 'boolean', short: 'y' },
       name: { type: 'string' },
+      agent: { type: 'string' },
+      claude: { type: 'boolean' },
+      codex: { type: 'boolean' },
+      hermes: { type: 'boolean' },
+      none: { type: 'boolean' },
       size: { type: 'string' },
       local: { type: 'boolean' },
       'delete-logs': { type: 'boolean' },
@@ -273,6 +281,11 @@ if (command === 'sandbox') {
   if (sub === 'destroy' && parsed.values['delete-logs'] && parsed.values['keep-logs']) {
     console.error('raytrace sandbox destroy: Pick one: --delete-logs or --keep-logs.'); process.exit(2);
   }
+  const shellAgents = ['claude', 'codex', 'hermes', 'none'].filter((a) => parsed.values[a]);
+  if (shellAgents.length > 1 || (parsed.values.agent && shellAgents.length)) {
+    console.error('raytrace sandbox shell: Pick only one agent option.'); process.exit(2);
+  }
+  if (shellAgents.length === 1) parsed.values.agent = shellAgents[0];
   const actions = {
     create: () => sandbox.create(parsed.values),
     list: () => sandbox.list(parsed.values),
@@ -519,7 +532,7 @@ const actions = {
 const run = actions[command];
 
 if (!run) {
-  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'share', 'upload'];
+  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hermes', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'share', 'upload'];
   console.error(unknownCommand(command, names)); process.exit(2);
 }
 try { await run(); }
