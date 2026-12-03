@@ -196,7 +196,10 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
     }
     const spanIds = trace.requests.map((request) => request.id);
     const divergenceRows = (await db.divergence(spanIds)).filter((row) => row.call_id);
-    const byCallId = new Map(divergenceRows.map((row) => [row.call_id, row]));
+    const callKey = (exchangeId, callId, outputIndex) => JSON.stringify([exchangeId, callId, outputIndex]);
+    const byCall = new Map(divergenceRows.map((row) => [callKey(row.span_id, row.call_id, row.output_index), row]));
+    const isUnique = (origin) => originByCall.get(`${origin.session_id || ''}:${origin.call_id}`) === origin;
+    const realFor = (origin) => origin ? byCall.get(callKey(origin.exchange_id, origin.call_id, origin.output_index)) : null;
     // Processes that ran underneath each call. divergence() joins on call_id
     // and a descendant's is null by definition, so these need their own query
     // (inherited attributions; see db.descendants in evidence-store.mjs).
@@ -231,9 +234,9 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
           tier: real.tier ?? null,
         };
       }
-      const facts = activityFacts.get(origin.call_id) ?? [];
+      const facts = isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [];
       const fileFacts = facts.filter((fact) => fact.kind === 'file');
-      const snapshot = snapshots.get(origin.call_id) ?? null;
+      const snapshot = isUnique(origin) ? snapshots.get(origin.call_id) ?? null : null;
       if (origin.kind === 'file') {
         if (fileFacts.length > 0) {
           const fromReport = fileFacts.some((fact) => fact.call_from === 'tool_report');
@@ -310,10 +313,10 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
       };
     };
 
-    const originByCallId = new Map(traceOrigins.map((origin) => [origin.call_id, origin]));
+    const originByCallId = new Map(traceOrigins.filter(isUnique).map((origin) => [origin.call_id, origin]));
     trace.evidence = trace.evidence.map((item) => {
-      const real = item.call_id ? byCallId.get(item.call_id) : null;
       const origin = item.call_id ? originByCallId.get(item.call_id) : null;
+      const real = realFor(origin);
       if (!real && !origin) return item;
       const resolved = origin ? factVerification(origin, real) : {
         outcome: real.outcome,
@@ -343,7 +346,7 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         // The call's own process, so the decision chain can say which pid
         // this call ran as and jump to it in the sandbox tree.
         ...executionFields(real),
-        descendants: descendantsByCall.get(item.call_id) ?? [],
+        descendants: origin && isUnique(origin) ? descendantsByCall.get(item.call_id) ?? [] : [],
         descendant_count: real?.descendant_count ?? 0,
         verified: resolved.verified,
         // Whether the agent's own report of the result (exit code, wall
@@ -362,7 +365,7 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
     // input — it covers every call this trace ever proposed, including one
     // in the very last response with no later request to resend it into.
     trace.callVerifications = traceOrigins.map((origin) => {
-      const real = byCallId.get(origin.call_id);
+      const real = realFor(origin);
       const resolved = factVerification(origin, real);
       return {
         call_id: origin.call_id,
@@ -392,8 +395,8 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         // would spend on every trace fetch, and the raw command stays beside it.
         description: origin.kind === 'command' ? describeCommand(origin.proposed) : null,
         ...executionFields(real),
-        descendants: descendantsByCall.get(origin.call_id) ?? [],
-        snapshot: snapshots.get(origin.call_id) ?? null,
+        descendants: isUnique(origin) ? descendantsByCall.get(origin.call_id) ?? [] : [],
+        snapshot: isUnique(origin) ? snapshots.get(origin.call_id) ?? null : null,
       };
     });
   }
