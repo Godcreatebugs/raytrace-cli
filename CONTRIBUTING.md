@@ -83,6 +83,10 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 > The number you claim is a request, not a promise. A maintainer confirms
 > every pull request's points with a `points:N` label before it merges, and
 > may give fewer, including `points:0`.
+>
+> The **Points** check on every pull request enforces this. It fails until
+> the description claims points, and then until a maintainer adds the
+> `points:N` label.
 
 | Contribution | Points |
 |---|---|
@@ -100,6 +104,7 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 - PRs merged from December 3, 2026 count. Maintainers' PRs, bots and PRs
   that are not merged don't.
 
+The check is [`.github/workflows/points-check.yml`](.github/workflows/points-check.yml).
 The board is recomputed from GitHub by
 [`.github/workflows/leaderboard.yml`](.github/workflows/leaderboard.yml)
 (scoring in [`.github/scripts/leaderboard.mjs`](.github/scripts/leaderboard.mjs),

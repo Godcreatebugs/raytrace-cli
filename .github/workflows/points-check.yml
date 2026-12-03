@@ -1,0 +1,32 @@
+# Fails a pull request until it claims points in its description and a
+# maintainer confirms them with a points:N label (CONTRIBUTING.md, Internship
+# challenge). Maintainers listed in .github/leaderboard.json and bots pass.
+#
+# pull_request_target with the base branch checked out (the default): the
+# check script comes from main, never from the PR, and only the event payload
+# is read. No PR code is checked out or run, and the token is read-only.
+name: Points
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: points-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  points:
+    name: Points claimed and confirmed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node .github/scripts/points-check.mjs
