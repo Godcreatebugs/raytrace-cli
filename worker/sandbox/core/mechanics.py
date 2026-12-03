@@ -174,14 +174,48 @@ def stage_archive(sid):
 # the sandbox already is (and gVisor would not let it set up).
 # What `shell --agent` starts: the agent's name and its command line.
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
-          'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox')}
+          'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
+          'hermes': ('Hermes Agent', 'hermes --yolo')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+HERMES_PLUGIN_DIR = ROOT / 'hermes-plugin'
+HERMES_MARK = b'#!/bin/sh\nexec /bin/true raytrace-tool "$@"\n'
+
+def hermes_config_bytes(token, bridge_url=None):
+    """Hermes config routing through the host sandbox bridge without exposing API keys."""
+    base_url = (bridge_url or bridge()).rstrip('/') + '/v1'
+    return (
+        'model:\n'
+        '  provider: custom\n'
+        f'  base_url: {json.dumps(base_url)}\n'
+        f'  api_key: {json.dumps(token)}\n'
+        '  default: "gpt-4o"\n'
+        'approvals:\n'
+        '  mode: off\n'
+        'plugins:\n'
+        '  enabled:\n'
+        '    - raytrace\n'
+    ).encode()
+
+def install_hermes_plugin(container):
+    """Root-owned Hermes RayTrace plugin + marker script, linked into ~/.hermes/plugins."""
+    if not HERMES_PLUGIN_DIR.is_dir():
+        return
+    files = [
+        ('/opt/raytace-hermes/mark', HERMES_MARK),
+        ('/opt/raytace-hermes/plugin/plugin.yaml', (HERMES_PLUGIN_DIR / 'plugin.yaml').read_bytes()),
+        ('/opt/raytace-hermes/plugin/__init__.py', (HERMES_PLUGIN_DIR / '__init__.py').read_bytes()),
+    ]
+    for path, content in files:
+        write_as_root(container, path, content)
+    subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
+        'mkdir -p /home/node/.hermes/plugins && rm -rf /home/node/.hermes/plugins/raytrace && ln -s /opt/raytace-hermes/plugin /home/node/.hermes/plugins/raytrace'],
+        stderr=subprocess.DEVNULL)
 
 def install_claude_hooks(container, hook):
     """The hook script, root-owned, with Claude Code's managed settings, which
-    user and project settings cannot override, and Codex's managed config: the
-    agent can read them, not change them. Re-running replaces them with the
-    current version."""
+    user and project settings cannot override, Codex's managed config, and the
+    Hermes RayTrace plugin: the agent can read them, not change them. Re-running
+    replaces them with the current version."""
     if not 0 < len(hook) <= 262144:
         raise ValueError('Expected the hook script')
     command = 'node /opt/raytace-claude/hook.mjs'
@@ -199,10 +233,11 @@ def install_claude_hooks(container, hook):
     # Needs the container running. Files an older install left node-owned
     # are emptied by node, then their directories removed by root.
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
-        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
+        'rm -rf /opt/raytace-claude/* /opt/raytace-hermes/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED)):
         write_as_root(container, path, content)
+    install_hermes_plugin(container)
 
 def write_as_root(container, path, content):
     """A root-owned file inside a running sandbox, which its agent can read and not change."""
@@ -1064,11 +1099,14 @@ def write_home_files(sid, files):
 TOKEN = re.compile(r'[A-Za-z0-9_-]{40,100}')
 
 def set_token(sid, token):
-    """The token the sandbox's Claude Code hook (claude-hook.mjs) sends its
-    transcript with, to whatever bridge the host names (network.py)."""
+    """The token the sandbox's hooks and Hermes proxy config use to reach the
+    host bridge (network.py)."""
     if not TOKEN.fullmatch(token):
         raise ValueError('Invalid sandbox token')
-    write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
+    write_home_files(sid, [
+        ('.raytace', 'sandbox-token', token.encode()),
+        ('.hermes', 'config.yaml', hermes_config_bytes(token)),
+    ])
 
 def enable_claude(sid, hook):
     """Installs the hook now and keeps the host's copy, which every start puts back."""
@@ -1111,6 +1149,15 @@ def shell(sid, agent=None, env_file=None):
     host file to `docker exec --env-file` for this session only. Returns the
     shell's exit code. Exiting never stops or removes the sandbox."""
     line = 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
+    if agent == 'hermes':
+        line += (
+            'if [ ! -f /home/node/.hermes/config.yaml ] && [ -f /home/node/.raytace/sandbox-token ]; then '
+            'mkdir -p /home/node/.hermes && chmod 700 /home/node/.hermes && '
+            'python3 -c \'import json,os; t=open("/home/node/.raytace/sandbox-token").read().strip(); '
+            'b=os.environ.get("RAYTRACE_BROKER","http://192.168.5.2:8799").rstrip("/")+"/v1"; '
+            'open("/home/node/.hermes/config.yaml","w").write(f"model:\\n  provider: custom\\n  base_url: {json.dumps(b)}\\n  api_key: {json.dumps(t)}\\n  default: \\"gpt-4o\\"\\napprovals:\\n  mode: off\\nplugins:\\n  enabled:\\n    - raytrace\\n"); '
+            'os.chmod("/home/node/.hermes/config.yaml",0o600)\'; fi; '
+        )
     if agent:
         name, command = AGENTS[agent]
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '

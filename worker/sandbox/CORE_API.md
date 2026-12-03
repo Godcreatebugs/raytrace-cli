@@ -71,7 +71,7 @@ Unless noted, a function raises `ValueError` on bad input and
   4. Put back its hook and lists from the host's copies.
   5. Call `remember()`.
 - `shell(sid, agent=None, env_file=None)`: an interactive bash in a started sandbox,
-  optionally starting `claude` or `codex` first and/or passing a host `--env-file`
+  optionally starting `claude`, `codex`, or `hermes` first and/or passing a host `--env-file`
   to `docker exec` for this session only. Returns its exit code.
 - `stop(sid)`.
 - `delete(sid, forget_evidence=False)`: the sandbox must be stopped. Removes:
@@ -91,11 +91,12 @@ Unless noted, a function raises `ValueError` on bad input and
 - `install_claude_hooks(container, hook)`: installs, owned by root:
   - the hook script;
   - Claude Code's managed settings;
-  - Codex's managed config.
+  - Codex's managed config;
+  - the Hermes RayTrace plugin (`/opt/raytace-hermes/plugin/`) and marker helper (`/opt/raytace-hermes/mark`).
 - `enable_claude(sid, hook)`: does the same, and keeps the host's copy that
   `start()` puts back.
-- `set_token(sid, token)`: writes `~/.raytace/sandbox-token`, the credential the
-  hook (`claude-hook.mjs`) sends transcripts with.
+- `set_token(sid, token)`: writes `~/.raytace/sandbox-token` and `~/.hermes/config.yaml`,
+  the credential the hooks and Hermes bridge proxy client use.
 - `write_home_files(sid, [(folder, name, bytes)])`: writes files into
   `/home/node/<folder>/<name>`, owned by the agent user (folders 0700, files 0600).
 - `write_as_root(container, path, bytes)`, `as_node(container, *command, data=None, check=True)`.

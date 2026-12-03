@@ -128,10 +128,11 @@ REJECTED = [ipaddress.ip_network(block) for block in network.REJECTED]
 OWN_KINDS = frozenset(['open', 'connect', 'listen', 'setid'])
 PROCESS_KINDS = frozenset(['exec_succeeded', 'clone', 'process_exit', 'collection_gap', 'collector_disconnected'])
 # Claude Code runs a command as `bash -c "... eval '<command>'"`: the export follows a quote.
-CALL_MARKER = re.compile(r'(?:^|[\s;\'"])export RAYTRACE_CALL_ID=([A-Za-z0-9_-]{1,128})(?=[\s;]|$)')
+CALL_MARKER = re.compile(r'(?:^|[\s;\'"])export RAYTRACE_CALL_ID=([A-Za-z0-9_.:/-]{1,128})(?=[\s;\r\n]|$)')
 # RayTrace's own hook in the sandbox: after each tool call it runs git over the
 # whole project to keep a snapshot. What it and its children do is not the agent's doing.
 OWN_HOOK = '/opt/raytace-claude/hook.mjs'
+OWN_HERMES_MARK = '/opt/raytace-hermes/mark'
 # The hook announces a file tool's call around the tool, as a program it starts:
 # `true raytrace-tool begin|end <tool> <path>`, with the call id in its environment.
 # The agent's file tools run inside the agent itself, which carries no call id.
@@ -763,12 +764,13 @@ class Engine(threading.Thread):
         # The call id travels in the environment, and for the shell that runs a
         # command in its own text (claude-hook.mjs): the forwarder reads both the same way.
         marker = (event.get('markers') or {}).get('RAYTRACE_CALL_ID') or (CALL_MARKER.search(' '.join(argv)) or [None, None])[1]
+        own_claude = len(argv) > 1 and argv[1] == OWN_HOOK and posixpath.basename(argv[0]) == 'node'
+        own_hermes = len(argv) > 1 and argv[1] == OWN_HERMES_MARK and posixpath.basename(argv[0]) in ('sh', 'dash', 'bash')
         box.processes[pid] = {'start_ns': event.get('process_start_ns'), 'ppid': event.get('ppid'),
                               'name': posixpath.basename(event.get('executable') or (argv[0] if argv else '')) or event.get('process_name'),
                               'argv': [part[:400] for part in argv[:24]],
                               'call_id': marker or known.get('call_id') or parent.get('call_id'),
-                              'own': bool(known.get('own') or parent.get('own')
-                                          or (len(argv) > 1 and argv[1] == OWN_HOOK and posixpath.basename(argv[0]) == 'node'))}
+                              'own': bool(known.get('own') or parent.get('own') or own_claude or own_hermes)}
         if box.processes[pid]['own'] and argv[1:2] == [TOOL_MARK] and len(argv) == 5 and marker:
             self.announced(box, pid, marker, argv[2], argv[4], int(event.get('timestamp_ns') or 0) or time.time_ns())
         if len(box.processes) > 20_000:   # exits that never arrived: forget the oldest half

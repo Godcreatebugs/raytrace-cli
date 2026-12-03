@@ -431,5 +431,114 @@ class BridgeFrontTests(unittest.TestCase):
             self.assertIsNone(network.front_port())
 
 
+class HermesSandboxTests(unittest.TestCase):
+    def test_agents_and_versions_include_hermes(self):
+        import importlib
+        setup_mod = importlib.import_module('setup')
+        versions = setup_mod.agent_versions()
+        self.assertIn('hermes_agent', versions)
+        self.assertEqual(versions['hermes_agent'], '0.19.0')
+        self.assertIn('hermes', mechanics.AGENTS)
+        self.assertEqual(mechanics.AGENTS['hermes'][1], 'hermes --yolo')
+
+    def test_set_token_writes_sandbox_token_and_hermes_config(self):
+        written = []
+        token = 'x' * 48
+        with mock.patch.object(mechanics, 'bridge', return_value='http://192.168.5.2:8799'), \
+                mock.patch.object(mechanics, 'write_home_files', side_effect=lambda sid, files: written.append((sid, files))):
+            mechanics.set_token(SID, token)
+        self.assertEqual(len(written), 1)
+        sid, files = written[0]
+        self.assertEqual(sid, SID)
+        by_path = {(f, n): c.decode('utf-8') for f, n, c in files}
+        self.assertEqual(by_path[('.raytace', 'sandbox-token')], token)
+        hermes_cfg = by_path[('.hermes', 'config.yaml')]
+        self.assertIn('provider: custom', hermes_cfg)
+        self.assertIn('http://192.168.5.2:8799/v1', hermes_cfg)
+        self.assertIn(token, hermes_cfg)
+        self.assertIn('mode: off', hermes_cfg)
+        self.assertIn('- raytrace', hermes_cfg)
+
+    def test_hermes_plugin_middleware_and_guardrails(self):
+        import importlib.util
+        plugin_path = Path(__file__).resolve().parent / 'hermes-plugin' / '__init__.py'
+        spec = importlib.util.spec_from_file_location('raytrace_hermes_plugin_test', plugin_path)
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+
+        class DummyCtx:
+            def __init__(self):
+                self.middleware = {}
+                self.hooks = {}
+
+            def register_middleware(self, name, fn):
+                self.middleware[name] = fn
+
+            def register_hook(self, name, fn):
+                self.hooks[name] = fn
+
+        ctx = DummyCtx()
+        plugin.register(ctx)
+        self.assertIn('tool_request', ctx.middleware)
+        self.assertIn('pre_tool_call', ctx.hooks)
+        self.assertIn('post_tool_call', ctx.hooks)
+
+        # Primary RAYTRACE_CALL_ID injection on terminal commands via tool_request middleware
+        mw = ctx.middleware['tool_request'](
+            'terminal',
+            args={'command': 'pytest -q'},
+            tool_call_id='call_h_99:0',
+        )
+        self.assertEqual(mw, {'args': {'command': 'export RAYTRACE_CALL_ID=call_h_99:0\npytest -q'}})
+        # Non-terminal tool untouched
+        self.assertIsNone(ctx.middleware['tool_request']('read_file', args={'path': 'a.py'}, tool_call_id='call_r_1'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gfile = Path(tmp) / 'guardrails.json'
+            gfile.write_text(json.dumps({
+                'restricted': ['.env', 'config/secrets.json'],
+                'blocked': ['curl', 'nc'],
+            }))
+            with mock.patch.dict(os.environ, {
+                'RAYTRACE_GUARDRAILS_FILE': str(gfile),
+                'RAYTRACE_WORKSPACE': tmp,
+                'RAYTRACE_DISABLE_MARK': '1',
+            }):
+                # Block write_file on restricted path (both relative and workspace-prefixed)
+                b1 = ctx.hooks['pre_tool_call']('write_file', args={'path': '.env', 'content': 'SECRET=1'}, tool_call_id='c1')
+                self.assertEqual(b1['action'], 'block')
+                b2 = ctx.hooks['pre_tool_call']('patch', args={'mode': 'replace', 'path': f'{tmp}/config/../config/secrets.json'}, tool_call_id='c2')
+                self.assertEqual(b2['action'], 'block')
+                # Block multi-file V4A patch targeting a restricted file
+                b3 = ctx.hooks['pre_tool_call']('patch', args={'mode': 'patch', 'patch': '*** Begin Patch\n*** Update File: app.py\n*** Update File: config/secrets.json\n*** End Patch'}, tool_call_id='c3')
+                self.assertEqual(b3['action'], 'block')
+                # Allow non-restricted write/patch
+                self.assertIsNone(ctx.hooks['pre_tool_call']('write_file', args={'path': 'app.py', 'content': 'ok'}, tool_call_id='c4'))
+                # Block terminal command invoking blocked program (even after export prefix)
+                b4 = ctx.hooks['pre_tool_call']('terminal', args={'command': 'export RAYTRACE_CALL_ID=c5\nenv FOO=1 /usr/bin/curl https://evil.example'}, tool_call_id='c5')
+                self.assertEqual(b4['action'], 'block')
+                self.assertIsNone(ctx.hooks['pre_tool_call']('terminal', args={'command': 'export RAYTRACE_CALL_ID=c6\necho curl'}, tool_call_id='c6'))
+
+    def test_engine_recognizes_hermes_mark_as_own_tool_announcer(self):
+        box = engine.Sandbox('ctr-' + 'h' * 60)
+        collector = engine.Engine(':memory:', arch='aarch64', watch=False)
+        # Hermes process spawns root-owned /opt/raytace-hermes/mark wrapper, which execs /bin/true raytrace-tool
+        collector.executed(box, {
+            'pid': 500, 'ppid': 100, 'process_start_ns': 1000, 'timestamp_ns': 1000,
+            'executable': '/bin/sh', 'argv': ['/bin/sh', engine.OWN_HERMES_MARK, 'begin', 'write_file', 'app.py'],
+            'markers': {'RAYTRACE_CALL_ID': 'call_w_1'},
+        })
+        self.assertTrue(box.processes[500]['own'])
+        self.assertEqual(box.processes[500]['call_id'], 'call_w_1')
+        collector.executed(box, {
+            'pid': 500, 'ppid': 100, 'process_start_ns': 1000, 'timestamp_ns': 2000,
+            'executable': '/bin/true', 'argv': ['/bin/true', engine.TOOL_MARK, 'begin', 'write_file', 'app.py'],
+            'markers': {'RAYTRACE_CALL_ID': 'call_w_1'},
+        })
+        self.assertEqual(len(box.tools), 1)
+        self.assertEqual(box.tools[0]['path'], 'app.py')
+        self.assertEqual(box.tools[0]['call_id'], 'call_w_1')
+
+
 if __name__ == '__main__':
     unittest.main()
