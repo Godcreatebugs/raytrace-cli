@@ -10,15 +10,17 @@ import { readToken } from './local-token.mjs';
 
 test('proxy forwards chat responses unchanged and records their answers', { timeout: 15000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'raytrace-chat-proxy-'));
+  const streamBody = 'data: {"choices":[{"index":0,"delta":{"content":"streamed answer"}}]}\n\ndata: [DONE]\n\n';
+  const jsonBody = JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'json answer' } }] });
   const upstream = createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const request = JSON.parse(Buffer.concat(chunks));
     if (request.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end('data: {"choices":[{"index":0,"delta":{"content":"streamed answer"}}]}\n\ndata: [DONE]\n\n');
+      res.end(streamBody);
     } else {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'json answer' } }] }));
+      res.end(jsonBody);
     }
   });
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
@@ -39,8 +41,7 @@ test('proxy forwards chat responses unchanged and records their answers', { time
       body: JSON.stringify({ model: 'fixture', stream, messages: [{ role: 'user', content: stream ? 'stream prompt' : 'json prompt' }] }) });
     const body = await response.text();
     assert.equal(response.status, 200);
-    assert.match(body, stream ? /streamed answer/ : /json answer/);
-    assert.doesNotMatch(body, /function_call|"output"/);
+    assert.equal(body, stream ? streamBody : jsonBody);
   }
   const traces = await (await fetch(`${url}/raytace/traces?scope=history`, { headers: { authorization: `Bearer ${token}` } })).json();
   const content = JSON.stringify(traces);
