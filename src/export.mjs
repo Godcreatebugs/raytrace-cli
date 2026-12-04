@@ -159,7 +159,14 @@ export function formatTraceMarkdown(trace) {
   return lines.join('\n');
 }
 
-export async function exportCommand(traceId, { format = 'markdown', output = null } = {}) {
+/** One short hint line listing the export formats other than `format`. */
+export function formatHint(format = 'markdown') {
+  const cleanFormat = format?.toLowerCase() ?? 'markdown';
+  const others = FORMATS.filter((f) => f !== cleanFormat);
+  return `Other formats: --format ${others.join('|')}`;
+}
+
+export async function exportCommand(traceId, { format = 'markdown', output = null } = {}, deps = {}) {
   if (!traceId || !traceId.trim()) {
     throw new Error('Trace ID is required. Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]');
   }
@@ -192,6 +199,10 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
       : cleanFormat === 'otlp' ? formatTraceOtlp(trace)
       : formatTraceMarkdown(trace);
 
+  const stdout = deps.stdout ?? process.stdout;
+  const printHint = deps.hint ?? (deps.stderr ? (line) => deps.stderr.write(`${line}\n`) : console.error);
+  const log = deps.log ?? console.log;
+
   if (output) {
     const outPath = resolve(output);
     try {
@@ -203,10 +214,12 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
       throw error;
     }
     if (cleanFormat === 'otlp' && process.env.RAYTRACE_OTLP_ENDPOINT) await sendOtlp(content, process.env.RAYTRACE_OTLP_ENDPOINT);
+    printHint(formatHint(cleanFormat));
     return content;
   }
 
   if (cleanFormat === 'otlp' && process.env.RAYTRACE_OTLP_ENDPOINT) await sendOtlp(content, process.env.RAYTRACE_OTLP_ENDPOINT);
-  console.log(content);
+  log(content);
+  if (stdout?.isTTY) printHint(formatHint(cleanFormat));
   return content;
 }
