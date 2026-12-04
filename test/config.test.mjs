@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const home = mkdtempSync(join(tmpdir(), 'raytrace-config-test-'));
 process.env.RAYTRACE_HOME = home;
-const { writeConfig, readConfig, portOf } = await import('../src/config.mjs');
+const { writeConfig, readConfig, portOf, proxyEnv } = await import('../src/config.mjs');
 const { DEFAULT_PORT } = await import('../src/paths.mjs');
 const file = join(home, 'config.env');
 after(() => rmSync(home, { recursive: true, force: true }));
@@ -67,4 +67,11 @@ test('unrepresentable values leave previous settings intact without disclosing t
     return true;
   });
   assert.equal(readFileSync(file, 'utf8'), before);
+});
+
+test('proxyEnv merges explicit config values with normalized port and local RayTrace directories', () => {
+  const env = proxyEnv({ RAYTACE_PORT: '19001', CUSTOM_KEY: 'abc' });
+  assert.equal(env.RAYTACE_PORT, '19001');
+  assert.equal(env.CUSTOM_KEY, 'abc');
+  assert.equal(env.RAYTACE_DATA_DIR, home);
 });
