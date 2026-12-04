@@ -57,7 +57,24 @@ export type CallVerification = {
   descendants?: Descendant[];
   /** Where a sandboxed Claude Code's project folder stood after this call. */
   snapshot?: WorkspaceSnapshot | null;
+  /** Paths this call touched that the file access policy warns about or
+   * denies. Warn-only in this build: nothing is blocked. */
+  file_violations?: FileViolation[];
 } & ExecutionFields;
+
+/** One recorded file operation that matched a `.raytrace/files.yaml` rule. */
+export type FileViolation = {
+  /** The canonical path the rule matched, as the sandbox saw it. */
+  path: string;
+  canonical_path?: string;
+  /** The pattern that matched, or `outside_workspace` / `default_action`. */
+  rule: string;
+  action: 'warn' | 'deny';
+  /** read, write, delete, execute, access, or a syscall-derived synonym. */
+  operation?: string | null;
+  source?: 'user' | 'default' | 'policy';
+  reason?: string | null;
+};
 
 /** A commit in the sandbox's own snapshot history (workspace_snapshots).
  * `too_big` files kept their previous version in it. */

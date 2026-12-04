@@ -29,6 +29,7 @@ import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
+import { loadFilePolicy } from '../src/file-policy.mjs';
 import { typesafeConfig, systemOne } from './typesafe.mjs';
 import { promptContext, contextItemText, contextSummaryRequest, parseContextSummary } from './prompt-context.mjs';
 import { recapOutline, recapRequest, recapText, parseRecap, DEFAULT_OBSERVER } from './run-recap.mjs';
@@ -159,10 +160,40 @@ async function persistExperiment(job) { db.saveExperiment(redact(omitToolChunkId
 // behind it changed (db.dataVersion), and one build serves every caller.
 // The body is serialized once per version too, and its version is its ETag,
 // so a poll with nothing new is answered 304 without sending anything.
+/** The policy file lives in the project on this machine, while recorded paths
+ * are sandbox paths (`/workspace`). Resolve both sides for the trace view.
+ * The proxy's own cwd is ~/.raytrace, so it must never be the default. */
+function sandboxPolicyResolver() {
+  let boxes = null;
+  const policies = new Map();
+  const load = (root) => {
+    if (policies.has(root)) return policies.get(root);
+    try {
+      const policy = loadFilePolicy({ projectRoot: root });
+      policies.set(root, policy);
+      return policy;
+    } catch {
+      policies.set(root, null);
+      return null;
+    }
+  };
+  return (sandboxId) => {
+    if (!sandboxId) return null;
+    if (boxes === null) {
+      try { boxes = JSON.parse(readFileSync(join(dataDir, 'sandboxes.json'), 'utf8')); }
+      catch { boxes = {}; }
+    }
+    const box = boxes[sandboxId];
+    if (!box?.root) return null;
+    const policy = load(box.root);
+    return policy ? { policy, workspaceRoot: '/workspace', homeDir: '/home/node' } : null;
+  };
+}
+
 /** The trace view over this proxy's store; a replay is offered for exchanges
  * still held in memory (liveExchanges). */
 function readTraces(includeHistory = false, { evidence = true, turnId = null } = {}) {
-  return traceView(db, { includeHistory, evidence, turnId, replayReason: (spanId) => {
+  return traceView(db, { includeHistory, evidence, turnId, policyForSandbox: sandboxPolicyResolver(), replayReason: (spanId) => {
     const live = liveExchanges.get(spanId);
     return live ? replayEligibility(live) : undefined;
   } });

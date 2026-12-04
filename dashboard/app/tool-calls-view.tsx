@@ -7,7 +7,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { ArrowRight, Brain, ChevronRight, GitFork, Info, Layers, Workflow } from 'lucide-react';
-import { type CallVerification, type SummaryBackend, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
+import { type CallVerification, type FileViolation, type SummaryBackend, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
 import { callArgs, groupSteps, groupSummary, type StepGroup } from './step-groups';
 import { CATEGORY_LABEL, READING_A_TRACE, sandboxLabel, type SandboxLabel } from './call-labels';
 import { money, duration, count as tokenCount } from './request-metrics';
@@ -137,6 +137,36 @@ function Explained({ name, section }: { name: string; section: string }) {
   return <th>{name}<a className="rt-th-help" href={`${READING_A_TRACE}#${section}`} target="_blank" rel="noreferrer" aria-label={`What the ${name} labels mean (opens in a new tab)`}><Info size={11} /></a></th>;
 }
 
+/** A compact "policy warn" / "policy deny" badge for a call or a group. */
+function PolicyFlag({ violations }: { violations?: FileViolation[] }) {
+  const list = violations ?? [];
+  if (!list.length) return null;
+  const denies = list.filter((violation) => violation.action === 'deny').length;
+  const warns = list.length - denies;
+  const text = denies
+    ? `policy deny${denies > 1 ? ` ×${denies}` : ''}`
+    : `policy warn${warns > 1 ? ` ×${warns}` : ''}`;
+  const paths = list.slice(0, 4).map((violation) => violation.path).join('\n');
+  return <span className={`rt-flag ${denies ? 'rt-fail' : 'rt-warn'}`}
+    title={`${text}: the file access policy matched these recorded paths${list.length > 4 ? ' (first 4)' : ''}\n${paths}`}>{text}</span>;
+}
+
+/** The expanded detail for every violation on one call. */
+function FileViolations({ violations }: { violations: FileViolation[] }) {
+  return <>
+    <h4>File policy</h4>
+    <ul className="rt-violations">
+      {violations.map((violation) => <li key={`${violation.action}:${violation.canonical_path ?? violation.path}:${violation.rule}`}>
+        <span className={`rt-flag ${violation.action === 'deny' ? 'rt-fail' : 'rt-warn'}`}>{violation.action}</span>
+        <code>{violation.path}</code>
+        {violation.operation && <small>{violation.operation}</small>}
+        {violation.rule && <small>matched <code>{violation.rule}</code></small>}
+        {violation.reason && <small>{violation.reason}</small>}
+      </li>)}
+    </ul>
+  </>;
+}
+
 /** One row standing in for a run of similar calls while it is collapsed. */
 function GroupRow({ group, trace, open, onToggle }: { group: StepGroup; trace: Trace; open: boolean; onToggle: () => void }) {
   const summary = groupSummary(group, trace);
@@ -154,13 +184,14 @@ function GroupRow({ group, trace, open, onToggle }: { group: StepGroup; trace: T
   ].filter(Boolean).join(' · ')
     // Nothing to count: say why, when every step has the same answer ("not covered", "in agent").
     || (new Set(labels).size === 1 ? all[0].text : '');
+  const groupViolations = group.calls.flatMap((call) => call.file_violations ?? []);
   const spans = group.calls.map((call) => parsed(call.ended_at) - parsed(call.started_at)).filter(Number.isFinite);
   return <tr className={`rt-row rt-group-row${open ? ' open' : ''}`} onClick={onToggle}>
     <td className="rt-num"><ChevronRight size={12} className="rt-caret" />{summary.range.slice(1)}</td>
     <td className="rt-tool">{summary.kind}<small className="rt-changed">{group.calls.length} steps</small></td>
     <td className="rt-cmd rt-group-label">{summary.label}{summary.flags.map((flag) => <span key={flag} className="rt-group-flag">{flag}</span>)}</td>
     <td className="rt-reported">{summary.outcome}</td>
-    <td>{sandbox || '—'}</td>
+    <td>{sandbox || '—'}{groupViolations.length > 0 && <> <PolicyFlag violations={groupViolations} /></>}</td>
     <td className="rt-time">{spans.length ? span(spans.reduce((sum, value) => sum + value, 0)) : '—'}</td>
   </tr>;
 }
@@ -301,10 +332,11 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                       ? <><span className="rt-plain">{call.description}</span><span className="rt-cmd-raw" title={call.proposed ?? undefined}><CommandText text={call.proposed || call.name} /></span></>
                       : <CommandText text={call.proposed || call.name} />}</td>
                     <td className={`rt-reported ${reported.state}`}>{reported.state === 'none' ? '—' : reported.state === 'rejected' ? 'rejected' : reported.code != null ? `exit ${reported.code}` : reported.state}</td>
-                    <td><Sandboxed label={label} onOpen={openEvidence} /></td>
+                    <td><Sandboxed label={label} onOpen={openEvidence} />{call.file_violations?.length ? <> <PolicyFlag violations={call.file_violations} /></> : null}</td>
                     <td className="rt-time">{Number.isFinite(started) && Number.isFinite(ended) ? span(ended - started) : '—'}</td>
                   </tr>
                   {expanded && <tr className="rt-expand"><td colSpan={6}>
+                    {call.file_violations?.length ? <FileViolations violations={call.file_violations} /> : null}
                     <h4>Arguments</h4><pre>{argumentsOf(trace, call)}</pre>
                     <h4>Output the agent got back</h4><pre>{reported.output.trim() || '(no result captured)'}</pre>
                     {call.snapshot && <div id={`files-${call.call_id}`}><FilesChanged snapshot={call.snapshot} sandbox={trace.sandboxId} /></div>}
