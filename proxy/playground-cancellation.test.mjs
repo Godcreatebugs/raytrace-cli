@@ -320,7 +320,10 @@ test('a timed-out fork without deletion still collects snapshots and completes i
   t.mock.timers.tick(3000);
   await waitFor(() => h.playground.get(job.id)?.status === 'failed', 'failed after timeout check', 2000);
   t.mock.timers.reset();
-  await waitFor(() => h.boxes()[job.id]?.status === 'exited', 'fork stopped in finally', 2000);
+  // Wait for the stop worker to exit, not just for it to mark the box exited:
+  // it still writes to the harness directory after that, which raced the
+  // directory's removal in t.after (ENOTEMPTY on slow CI runners).
+  await waitFor(() => h.events().some((e) => e.action === 'stop' && e.id === job.id && e.kind === 'end'), 'fork stop finished in finally', 2000);
 
   const final = h.playground.get(job.id);
   assert.equal(final.timed_out, true);
