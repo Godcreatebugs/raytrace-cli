@@ -95,8 +95,12 @@ function timelineSection(trace) {
       if (raw.call_id) body = `<p class="muted">Call ID <code>${escapeHtml(raw.call_id)}</code></p>${body}`;
     }
     if (ev.detail) body = `<p>${escapeHtml(ev.detail)}</p>${body}`;
+    const injection = Array.isArray(ev.injection) && ev.injection.length
+      ? `<div class="warn"><strong>Possible prompt injection.</strong> This result ${ev.injection.map((sign) => `${escapeHtml(sign.label)}${sign.count > 1 ? ` (${escapeHtml(String(sign.count))}×)` : ''}: <code>${escapeHtml(sign.excerpt)}</code>`).join('; ')}</div>` : '';
+    body = `${injection}${body}`;
+    const flag = injection ? ` ${badge('possible injection', 'failed')}` : '';
     const time = ev.time ?? ev.timestamp;
-    return `<li><details${body ? '' : ' class="empty"'}><summary><span class="kind">${escapeHtml(ev.kind)}</span> ${escapeHtml(ev.title)}${ev.status ? ` ${badge(ev.status)}` : ''}${time ? ` <time>${escapeHtml(time)}</time>` : ''}</summary>${body}</details></li>`;
+    return `<li><details${body ? '' : ' class="empty"'}><summary><span class="kind">${escapeHtml(ev.kind)}</span> ${escapeHtml(ev.title)}${ev.status ? ` ${badge(ev.status)}` : ''}${flag}${time ? ` <time>${escapeHtml(time)}</time>` : ''}</summary>${body}</details></li>`;
   });
   return `<ol class="timeline">${items.join('')}</ol>`;
 }
@@ -157,6 +161,7 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:b
 .badge{display:inline-block;padding:0 8px;border-radius:999px;font-size:12px;border:1px solid currentColor}
 .good{color:var(--good)}.bad{color:var(--bad)}.neutral{color:var(--neutral)}
 .add{color:var(--add)}.del{color:var(--del)}.error{color:var(--bad);font-size:13px}
+.warn{border:1px solid var(--bad);border-radius:6px;padding:8px 10px;margin:8px 0;font-size:14px}
 ol.timeline{list-style:none;padding:0;margin:0}
 ol.timeline li{border-left:2px solid var(--line);padding:0 0 8px 14px;position:relative}
 ol.timeline li::before{content:"";position:absolute;left:-6px;top:8px;width:10px;height:10px;border-radius:50%;background:var(--line)}

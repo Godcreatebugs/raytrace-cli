@@ -276,6 +276,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                     </span>
                   )}
                 </>}
+                {block.items.filter(({ event }) => event.injection?.length).map(({ event }) => <span key={`inj-${event.title}-${event.time}`} className="rt-injection" title={event.injection!.map((sign) => `${sign.label}${sign.count > 1 ? ` (${sign.count}×)` : ''}: ${sign.excerpt}`).join('\n')}> · ⚠ Possible prompt injection in <code>{event.title.replace(/^Tool result:\s*/, '')}</code> result: {event.injection!.map((sign) => sign.label).join('; ')}</span>)}
                 {block.items.flatMap(({ event }) => event.fileClaims ?? []).map((claim) => <span key={claim.path} title={`Compared with ${claim.observedSnapshots} recorded snapshot(s); missing evidence does not prove no edit occurred.`}> · Claimed edit to <code>{claim.path}</code>, but no recorded change found</span>)}
                 <small>{metric ? `${money(metric.cost, metric.costEstimated)} · ${duration(metric.durationMs)}` : ''}{failed ? ' · failed' : ''}{answered && !own.length ? ' · answered' : ''}</small>
               </td></tr>

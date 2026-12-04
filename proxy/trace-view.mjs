@@ -13,6 +13,7 @@ import { omitToolChunkIds, toolResultStatus, TOOL_RESULT_KINDS } from './tool-me
 import { requestMetrics } from './request-metrics.mjs';
 import { describeCommand } from './exec-narrative.mjs';
 import { detectBuildInstallClaims } from './build-install-claims.mjs';
+import { injectionSignals, toolResultText } from './injection-check.mjs';
 import { checkFileClaims } from './file-claims.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
@@ -419,6 +420,18 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
           Number.isFinite(Date.parse(entry.snapshot.taken_at)) && Date.parse(entry.snapshot.taken_at) <= Date.parse(step.time)).map((entry) => entry.snapshot));
         if (warnings.length) step.fileClaims = warnings;
       }
+    }
+  }
+
+  // Text the agent read (a web page, a README, a file) can carry instructions
+  // aimed at the model. Flag the signs on each tool result so a reviewer can
+  // see what might have steered the agent (injection-check.mjs).
+  for (const trace of grouped.values()) {
+    for (const step of trace.events) {
+      if (!step.title?.startsWith('Tool result:')) continue;
+      let raw; try { raw = typeof step.raw === 'string' ? JSON.parse(step.raw) : step.raw; } catch { continue; }
+      const signals = injectionSignals(toolResultText(raw));
+      if (signals.length) step.injection = signals;
     }
   }
 

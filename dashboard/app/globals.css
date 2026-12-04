@@ -58,6 +58,7 @@
 .graph-node-backend,.rt-trip span.rt-summary-backend{font-size:9px;font-weight:600;letter-spacing:.04em;text-transform:none;padding:1px 6px;border-radius:999px;border:1px solid light-dark(#d8dfd0,#363c30);color:light-dark(#545d4a,#b2baa8);background:light-dark(#f2f6ee,#20241c)}
 .graph-node-backend.b-local,.rt-trip span.rt-summary-backend.b-local{color:light-dark(#1d528f,#8fb8e8);border-color:light-dark(#c6d9ef,#2c4460);background:light-dark(#eef4fb,#141f2c)}
 .graph-node-backend.b-rules,.rt-trip span.rt-summary-backend.b-rules{color:light-dark(#7a5c14,#e3c368);border-color:light-dark(#e5d5a7,#554520);background:light-dark(#fbf7eb,#241e12)}
+.rt-trip span.rt-injection{color:light-dark(#a4161a,#ff8a80);font-weight:600}
 .graph-node-status{font-size:9px;font-weight:700;padding:1px 6px;border-radius:999px;text-transform:uppercase}
 .graph-node-status.ok{color:light-dark(#29996b,#66d6a8);background:light-dark(#f0f4ed,#10241c);border:1px solid light-dark(#cbe7dd,#235c48)}
 .graph-node-status.fail{color:light-dark(#88111d,#ffb0b8);background:light-dark(#e9eee4,#2a1218);border:1px solid light-dark(#dda5ad,#7a2e3a)}

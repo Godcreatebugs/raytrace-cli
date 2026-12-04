@@ -34,6 +34,15 @@ this page is at the [top of the README](../README.md).
 
 - **Follow its reasoning step by step,** and see where it went in circles.
 - **See where the tokens went:** which steps were the expensive ones.
+- **Spot text that tried to steer the agent.** When a tool result (a web page,
+  a README, a file the agent read) looks like a prompt injection, its round
+  trip shows **⚠ Possible prompt injection**, with what kind and a short
+  excerpt. RayTrace looks for four signs: text that tries to override the
+  agent's instructions ("ignore previous instructions"), fake system or
+  assistant messages (`<|im_start|>system`, a stray `</tool_result>`), requests
+  to send secrets or `.env` to a URL, and text hidden in invisible characters
+  (it decodes hidden Unicode tag text so you can read it). These are hints, not
+  verdicts: nothing is blocked. The HTML export shows them too.
 
 ## Sandbox evidence: what actually ran
 
