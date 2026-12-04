@@ -7,6 +7,7 @@ import { portOf, proxyEnv, readConfig, writeConfig } from './config.mjs';
 import { checkRunningPid, dashboardLink, healthy, portInUse, PROXY_API, proxyApi, runningPid, start, status, stop } from './proxy-process.mjs';
 import { HOOK_COMMAND, hookState, setHook } from './claude-code.mjs';
 import { ask, askSecret, confirm, interactive } from './prompt.mjs';
+import { normalizeLocalUrl } from '../proxy/providers.mjs';
 
 const say = (line = '') => console.log(line);
 const CLOUD_URL = 'https://app.raytracer.si';
@@ -128,12 +129,7 @@ function localSummaryStatus(config) {
 function validateLocalUrl(rawUrl) {
   const value = String(rawUrl ?? '').trim();
   if (!value) throw new Error('Local server URL is required (--url http://127.0.0.1:11434/v1).');
-  let parsed;
-  try { parsed = new URL(value); } catch { throw new Error('Local server URL must be a valid http:// or https:// URL.'); }
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error('Local server URL must use http:// or https://.');
-  }
-  return value.replace(/\/+$/, '');
+  return normalizeLocalUrl(value, { name: 'Local server URL', keyHint: '--api-key' });
 }
 
 async function restartProxyIfRunning() {

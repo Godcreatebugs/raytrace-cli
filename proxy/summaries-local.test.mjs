@@ -47,7 +47,7 @@ test('native proxy serves local OpenAI-compatible step summaries and caches them
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     localCalls += 1;
-    assert.equal(req.url, '/v1/chat/completions');
+    assert.equal(req.url, '/v1/chat/completions?api-version=test');
     assert.equal(req.headers.authorization, 'Bearer test-local-key');
     assert.equal(body.model, 'qwen2.5:7b');
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -70,7 +70,7 @@ test('native proxy serves local OpenAI-compatible step summaries and caches them
 
   const { authed } = await startProxy(t, {
     RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${openaiUpstream.address().port}`,
-    RAYTACE_LOCAL_URL: `http://127.0.0.1:${localServer.address().port}/v1`,
+    RAYTACE_LOCAL_URL: `http://127.0.0.1:${localServer.address().port}/v1?api-version=test`,
     RAYTACE_LOCAL_MODEL: 'qwen2.5:7b',
     RAYTACE_LOCAL_API_KEY: 'test-local-key',
   });

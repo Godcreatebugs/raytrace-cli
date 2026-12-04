@@ -396,6 +396,11 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         ...executionFields(real),
         descendants: descendantsByCall.get(origin.call_id) ?? [],
         snapshot: snapshots.get(origin.call_id) ?? null,
+        // Where this call connected to, from host-observed network/dns facts
+        // (hosted store only today), so exports can list destinations.
+        network: [...new Set((activityFacts.get(origin.call_id) ?? [])
+          .filter((fact) => (fact.kind === 'network' || fact.kind === 'dns') && fact.subject)
+          .map((fact) => String(fact.subject)))],
         ...(includeActivity ? { activity: activityFacts.get(origin.call_id) ?? [] } : {}),
       };
     });
