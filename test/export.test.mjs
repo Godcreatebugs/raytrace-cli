@@ -205,31 +205,36 @@ test('raytrace export prints other formats hint after writing a file, and skips 
 
   const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
   const env = { ...process.env, RAYTRACE_HOME: tempDir, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  const runCli = (args) => {
+    const result = spawnSync(
+      process.execPath,
+      ['--disable-warning=ExperimentalWarning', cli, ...args],
+      { encoding: 'utf8', env },
+    );
+    assert.ifError(result.error);
+    return result;
+  };
 
   // Writing to a file prints one short hint line listing the other formats.
   const outMd = join(tempDir, 'hint-test.md');
-  const fileRun = spawnSync(process.execPath, [cli, 'export', turnId, '--output', outMd], { encoding: 'utf8', env });
-  assert.ifError(fileRun.error);
+  const fileRun = runCli(['export', turnId, '--output', outMd]);
   assert.equal(fileRun.status, 0, fileRun.stderr);
   assert.equal(fileRun.stdout, '');
   assert.equal(fileRun.stderr.trim(), 'Other formats: --format json|html|otlp');
   assert.ok(!readFileSync(outMd, 'utf8').includes('Other formats:'));
 
   const outHtml = join(tempDir, 'hint-test.html');
-  const htmlRun = spawnSync(process.execPath, [cli, 'export', turnId, '--format', 'html', '--output', outHtml], { encoding: 'utf8', env });
-  assert.ifError(htmlRun.error);
+  const htmlRun = runCli(['export', turnId, '--format', 'html', '--output', outHtml]);
   assert.equal(htmlRun.status, 0, htmlRun.stderr);
   assert.equal(htmlRun.stderr.trim(), 'Other formats: --format markdown|json|otlp');
 
   // Piped stdout (non-TTY) omits the hint so scripts receive clean output.
-  const pipedJson = spawnSync(process.execPath, [cli, 'export', turnId, '--format', 'json'], { encoding: 'utf8', env });
-  assert.ifError(pipedJson.error);
+  const pipedJson = runCli(['export', turnId, '--format', 'json']);
   assert.equal(pipedJson.status, 0, pipedJson.stderr);
   assert.equal(pipedJson.stderr, '');
   assert.equal(JSON.parse(pipedJson.stdout).trace.id, turnId);
 
-  const pipedMd = spawnSync(process.execPath, [cli, 'export', turnId], { encoding: 'utf8', env });
-  assert.ifError(pipedMd.error);
+  const pipedMd = runCli(['export', turnId]);
   assert.equal(pipedMd.status, 0, pipedMd.stderr);
   assert.equal(pipedMd.stderr, '');
   assert.ok(!pipedMd.stdout.includes('Other formats:'));
