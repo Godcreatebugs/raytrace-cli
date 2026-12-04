@@ -23,9 +23,9 @@ On this machine:
                                             noted on each command; RAYTRACE_NO_UPDATE_CHECK=1: don't)
 
 Get started in the cloud:
-  1. raytrace auth login             sign in, or create your account, in the browser
-  2. raytrace sandbox create         from a Git repository: upload it to a new sandbox
-  3. raytrace connect <sandbox-id> --claude
+1. raytrace auth login             sign in, or create your account, in the browser
+2. raytrace sandbox create         from a Git repository: upload it to a new sandbox
+3. raytrace connect <sandbox-id> --claude
                                      a terminal in it, with Claude Code running (or --codex)
 
 Authentication:
@@ -419,19 +419,42 @@ if (command === 'upload') {
 }
 
 if (command === 'export') {
+  const usage = 'Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>] | raytrace export --dataset [--since <date>] [--agent <name>] [--output <file.jsonl>]';
   let parsed;
   try {
     parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
       format: { type: 'string' },
       output: { type: 'string' },
+      dataset: { type: 'boolean' },
+      since: { type: 'string' },
+      agent: { type: 'string' },
     } });
   } catch (error) {
-    console.error(`${error.message}\n\nUsage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]`);
+    console.error(`${error.message}\n\n${usage}`);
     process.exit(2);
   }
   const [traceId, ...extra] = parsed.positionals;
+  if (parsed.values.dataset) {
+    if (traceId || extra.length > 0) {
+      console.error(usage);
+      process.exit(2);
+    }
+    const { exportCommand } = await import('../src/export.mjs');
+    try {
+      await exportCommand(null, {
+        dataset: true,
+        since: parsed.values.since ?? null,
+        agent: parsed.values.agent ?? null,
+        output: parsed.values.output ?? null,
+      });
+      process.exit(0);
+    } catch (error) {
+      console.error(`raytrace export: ${error.message}`);
+      process.exit(1);
+    }
+  }
   if (!traceId || extra.length > 0) {
-    console.error('Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]');
+    console.error(usage);
     process.exit(2);
   }
   const format = parsed.values.format ?? 'markdown';
