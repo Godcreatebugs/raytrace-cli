@@ -64,6 +64,25 @@ export function routeRequest(config, req, body) {
   return { provider, payload, body, headers, url: `${config.upstreams[provider]}${req.url}` };
 }
 
+/**
+ * Validates a local summary server's base URL and returns it normalized:
+ * http(s) only, no credentials or fragment, and trailing slashes trimmed from
+ * the path only, so query values are kept exactly as typed. Shared by the
+ * proxy (RAYTACE_LOCAL_URL) and `raytrace key local`, so the CLI can never
+ * save a URL the proxy would refuse at startup.
+ */
+export function normalizeLocalUrl(rawUrl, { name = 'RAYTACE_LOCAL_URL', keyHint = 'RAYTACE_LOCAL_API_KEY' } = {}) {
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { throw new Error(`${name} must be a valid http:// or https:// URL.`); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error(`${name} must use http:// or https://.`);
+  }
+  if (parsed.username || parsed.password || parsed.hash) {
+    throw new Error(`${name} must not contain credentials or a fragment; use ${keyHint} for authentication.`);
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`;
+}
+
 /** Local OpenAI-compatible summary server configuration (Ollama, LM Studio, llama.cpp, vLLM). */
 export function localProviderConfig(env = process.env) {
   const rawUrl = env.RAYTACE_LOCAL_URL?.trim();
@@ -71,15 +90,7 @@ export function localProviderConfig(env = process.env) {
   if (!rawUrl && !model) return null;
   if (!rawUrl) throw new Error('Set RAYTACE_LOCAL_URL alongside RAYTACE_LOCAL_MODEL.');
   if (!model) throw new Error('Set RAYTACE_LOCAL_MODEL alongside RAYTACE_LOCAL_URL.');
-  let parsed;
-  try { parsed = new URL(rawUrl); } catch { throw new Error('RAYTACE_LOCAL_URL must be a valid http:// or https:// URL.'); }
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error('RAYTACE_LOCAL_URL must use http:// or https://.');
-  }
-  if (parsed.username || parsed.password || parsed.hash) {
-    throw new Error('RAYTACE_LOCAL_URL must not contain credentials or a fragment; use RAYTACE_LOCAL_API_KEY for authentication.');
-  }
-  const url = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`;
+  const url = normalizeLocalUrl(rawUrl);
   const apiKey = env.RAYTACE_LOCAL_API_KEY?.trim() || null;
   return { backend: 'local', url, model, apiKey };
 }
