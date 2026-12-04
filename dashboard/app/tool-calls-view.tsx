@@ -277,6 +277,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                   )}
                 </>}
                 {block.items.flatMap(({ event }) => event.fileClaims ?? []).map((claim) => <span key={claim.path} title={`Compared with ${claim.observedSnapshots} recorded snapshot(s); missing evidence does not prove no edit occurred.`}> · Claimed edit to <code>{claim.path}</code>, but no recorded change found</span>)}
+                {(trace.claimFlags ?? []).filter((claim) => claim.exchange_id === block.exchangeId).map((claim, index) => <span key={`${claim.kind}-${claim.reason}-${index}`}> · {claim.summary}</span>)}
                 <small>{metric ? `${money(metric.cost, metric.costEstimated)} · ${duration(metric.durationMs)}` : ''}{failed ? ' · failed' : ''}{answered && !own.length ? ' · answered' : ''}</small>
               </td></tr>
               {own.map((call) => {

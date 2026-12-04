@@ -11,6 +11,8 @@
  * Collapsible sections use <details>, which needs no JavaScript.
  */
 
+import { claimWarnings } from './claim-warnings.mjs';
+
 const VERSION = '1.0.0';
 // One tool output can be megabytes (a test log, a file dump). Keep the report
 // readable and small enough to attach; the full text stays in the JSON export.
@@ -206,6 +208,7 @@ export function formatTraceHtml(trace, { exportedAt = new Date().toISOString() }
 <h2>Prompt</h2>
 ${block(trace.promptRaw || trace.title || '(no prompt recorded)')}
 ${trace.answer ? `<h2>Final answer</h2>${block(trace.answer)}` : ''}
+${claimWarnings(trace).length ? `<h2>Claims that didn't check out</h2><ul>${claimWarnings(trace).map((warning) => `<li>${escapeHtml(warning.summary)}</li>`).join('')}</ul>` : ''}
 <h2>Timeline</h2>
 ${timelineSection(trace)}
 <h2>Commands</h2>

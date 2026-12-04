@@ -161,6 +161,7 @@ export type AttributionState = { status: 'loading' } | { status: 'ready'; attrib
 export type TraceBlock = { exchangeId: string; number: number; completion?: TraceEvent; items: { event: TraceEvent; index: number }[] };
 
 export type Trace = {
+  claimFlags?: { kind: string; reason: string; summary: string; exchange_id: string | null; output_index: number | null }[];
   promptRaw?:string;
   captureComplete?:boolean;
   captureHealth?:CaptureHealth;
