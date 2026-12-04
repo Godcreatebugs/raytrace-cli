@@ -5,6 +5,7 @@ import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
 import { formatTraceHtml } from './export-html.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
+import { redactionSettings, redactValue } from '../proxy/redact.mjs';
 
 const VERSION = '1.0.0';
 export const FORMATS = ['markdown', 'json', 'html', 'otlp'];
@@ -186,6 +187,13 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
   if (!trace) {
     throw new Error(`Trace not found: ${cleanId}`);
   }
+
+  // New traces are masked when they're saved. This second pass covers traces
+  // recorded before that (or with masking off at the time), so an export never
+  // leaks a secret. Same settings as recording: RAYTACE_REDACT=off skips it.
+  const redaction = redactionSettings(process.env);
+  for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
+  trace = redactValue(trace, redaction.options).value;
 
   const content = cleanFormat === 'json' ? formatTraceJson(trace)
     : cleanFormat === 'html' ? formatTraceHtml(trace)

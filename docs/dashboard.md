@@ -161,6 +161,9 @@ before anything is saved, so they never land in the database, the dashboard,
 exports or uploads. Each one becomes a short label that says what it was, for
 example `[REDACTED:github_token]`, so the trace still makes sense.
 
+`raytrace export` masks again on the way out, so traces recorded before this
+feature (or with masking turned off) don't leak secrets when you export them.
+
 What gets masked:
 
 - Common key formats: GitHub, AWS, OpenAI, Anthropic, Stripe and Slack tokens,
