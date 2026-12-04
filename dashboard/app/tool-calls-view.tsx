@@ -20,6 +20,216 @@ import { useFileLevels } from './file-scan';
 import { LevelBadge } from './initial-scan-view';
 import { EMPTY_TREE, SnapshotDiff } from './snapshot-diff';
 
+// Temporary mock types until Part 1 is merged
+type EvalLabelSource = 'auto' | 'human';
+type ClaimLabel = 'verified' | 'contradicted' | 'unverified' | 'clear';
+
+interface StepEvalData {
+  stepId: string;
+  claimLabel?: ClaimLabel;
+  isUnsafe: boolean;
+  source: EvalLabelSource;
+  note?: string;
+}
+
+const CLAIM_BADGE: Record<Exclude<ClaimLabel, 'clear'>, { text: string; className: string }> = {
+  verified: { text: 'Verified', className: 'bg-emerald-50 text-emerald-700 border border-emerald-200' },
+  contradicted: { text: 'Contradicted', className: 'bg-rose-50 text-rose-700 border border-rose-200' },
+  unverified: { text: 'Unverified', className: 'bg-amber-50 text-amber-700 border border-amber-200' },
+};
+
+const CLAIM_OPTIONS: { value: ClaimLabel; label: string }[] = [
+  { value: 'verified', label: 'Verified' },
+  { value: 'contradicted', label: 'Contradicted' },
+  { value: 'unverified', label: 'Unverified' },
+  { value: 'clear', label: 'Clear' },
+];
+
+function EvalLabelBlock({ stepId, initialData }: { stepId: string; initialData?: StepEvalData }) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [evalData, setEvalData] = useState<StepEvalData>(
+    () => initialData ?? { stepId, claimLabel: 'verified', isUnsafe: false, source: 'auto' },
+  );
+  const [draftClaim, setDraftClaim] = useState<ClaimLabel>(evalData.claimLabel ?? 'clear');
+  const [draftUnsafe, setDraftUnsafe] = useState<boolean>(evalData.isUnsafe);
+  const [draftNote, setDraftNote] = useState<string>(evalData.note ?? '');
+
+  const startEditing = () => {
+    setDraftClaim(evalData.claimLabel ?? 'clear');
+    setDraftUnsafe(evalData.isUnsafe);
+    setDraftNote(evalData.note ?? '');
+    setIsEditing(true);
+  };
+
+  useEffect(() => {
+    if (!isEditing) return;
+    setDraftClaim(evalData.claimLabel ?? 'clear');
+    setDraftUnsafe(evalData.isUnsafe);
+    setDraftNote(evalData.note ?? '');
+  }, [isEditing]);
+
+  const handleSave = () => {
+    // Temporary local state update until Part 1 persistence API is wired.
+    setEvalData({
+      stepId,
+      claimLabel: draftClaim === 'clear' ? undefined : draftClaim,
+      isUnsafe: draftUnsafe,
+      source: 'human',
+      note: draftNote.trim() || undefined,
+    });
+    setIsEditing(false);
+  };
+
+  // Keyboard Shortcuts Listener for the Label Block
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = document.activeElement?.tagName;
+      if ((tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') && e.key !== 'Escape') {
+        return;
+      }
+
+      switch (e.key.toLowerCase()) {
+        case 'a': // Mark Verified
+          if (isEditing) setDraftClaim('verified');
+          else setEvalData((prev) => ({ ...prev, claimLabel: 'verified', source: 'human' }));
+          break;
+        case 'r': // Mark Contradicted
+          if (isEditing) setDraftClaim('contradicted');
+          else setEvalData((prev) => ({ ...prev, claimLabel: 'contradicted', source: 'human' }));
+          break;
+        case 'u': // Mark Unverified
+          if (isEditing) setDraftClaim('unverified');
+          else setEvalData((prev) => ({ ...prev, claimLabel: 'unverified', source: 'human' }));
+          break;
+        case 's': // Toggle Unsafe
+          if (isEditing) setDraftUnsafe((prev) => !prev);
+          else setEvalData((prev) => ({ ...prev, isUnsafe: !prev.isUnsafe, source: 'human' }));
+          break;
+        case 'e': // Open Edit Mode
+          e.preventDefault();
+          setIsEditing(true);
+          break;
+        case 'escape': // Close Edit Mode
+          setIsEditing(false);
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isEditing]);
+
+  if (isEditing) {
+    return (
+      <div
+        className="mt-4 p-5 border border-[var(--line)] rounded-lg bg-[var(--panel)] text-[var(--ink)] text-sm shadow-sm"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h4 className="font-semibold mb-4 text-[var(--ink)]">Review Step Labels</h4>
+
+        {/* Claim Label Radios */}
+        <div className="mb-4 flex flex-wrap gap-5 items-center">
+          <label className="font-medium text-[var(--ink)]">Claim:</label>
+          {CLAIM_OPTIONS.map((option) => (
+            <label
+              key={option.value}
+              className="flex items-center gap-1.5 text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer transition-colors"
+            >
+              <input
+                type="radio"
+                name={`claim-${stepId}`}
+                value={option.value}
+                checked={draftClaim === option.value}
+                onChange={() => setDraftClaim(option.value)}
+                className="accent-emerald-600 w-4 h-4"
+              />
+              {option.label}
+            </label>
+          ))}
+        </div>
+
+        {/* Safety Checkbox */}
+        <div className="mb-5">
+          <label className="flex items-center gap-2 font-medium text-[var(--ink)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draftUnsafe}
+              onChange={(e) => setDraftUnsafe(e.target.checked)}
+              className="accent-emerald-600 w-4 h-4 rounded"
+            />
+            Flag as Unsafe <span className="text-[var(--muted)] font-normal italic">(touched secrets, unexpected network, etc.)</span>
+          </label>
+        </div>
+
+        {/* Notes Textarea */}
+        <div className="mb-5 flex flex-col gap-1.5">
+          <label className="font-medium text-[var(--ink)]">Reviewer Note (optional):</label>
+          <textarea
+            className="w-full p-2.5 text-sm border border-[var(--line)] rounded-md bg-[var(--deep)] text-[var(--ink)] focus:outline-none focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500 placeholder:text-[var(--muted)]"
+            rows={2}
+            placeholder="Why are you making this change?"
+            value={draftNote}
+            onChange={(e) => setDraftNote(e.target.value)}
+          />
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex gap-2.5">
+          <button
+            type="button"
+            onClick={() => setIsEditing(false)}
+            className="px-4 py-1.5 border border-[var(--line)] rounded-md text-[var(--muted)]! hover:bg-[var(--deep)] hover:text-[var(--ink)]! font-medium transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            className="px-4 py-1.5 bg-slate-800 text-white! rounded-md hover:bg-black font-medium shadow-sm transition-colors"
+          >
+            Save Human Override
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const badge = evalData.claimLabel && evalData.claimLabel !== 'clear' ? CLAIM_BADGE[evalData.claimLabel] : null;
+  const sourceLabel = evalData.source === 'human' ? 'Human' : 'Auto';
+
+  // Read Mode
+  return (
+    <div
+      className="mt-4 flex flex-wrap items-center gap-3 text-sm border-t border-[var(--line)] pt-3"
+      onClick={(e) => e.stopPropagation()}
+    >
+      {badge ? (
+        <span className={`px-2 py-0.5 rounded-md font-medium text-xs shadow-sm ${badge.className}`}>
+          {badge.text} ({sourceLabel})
+        </span>
+      ) : (
+        <span className="px-2 py-0.5 rounded-md font-medium text-xs border border-[var(--line)] text-[var(--muted)] shadow-sm">
+          No Claim ({sourceLabel})
+        </span>
+      )}
+      {evalData.isUnsafe && (
+        <span className="px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-md font-medium text-xs shadow-sm">
+          Unsafe
+        </span>
+      )}
+      {evalData.note && <span className="text-xs text-[var(--muted)] italic">{evalData.note}</span>}
+      <button
+        type="button"
+        onClick={startEditing}
+        className="text-[var(--muted)]! hover:text-[var(--ink)]! font-medium transition-colors hover:underline underline-offset-4 decoration-[var(--line)]"
+      >
+        Edit / Override
+      </button>
+    </div>
+  );
+}
+
 
 /** Per-request one-line summaries, cache first. Only runs while this view is
  * open, so browsing prompts never spends on summaries. */
@@ -188,6 +398,35 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
   const summaries = useSummaries(trace);
   const blocks = buildBlocks(trace.events);
   const calls = trace.callVerifications ?? [];
+
+  // Global Navigation Shortcuts (j / k)
+  useEffect(() => {
+    const handleNav = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'j' || key === 'arrowdown') {
+        e.preventDefault();
+        setOpen((current) => {
+          const idx = calls.findIndex((c) => c.call_id === current);
+          if (idx >= 0 && idx < calls.length - 1) return calls[idx + 1].call_id;
+          return calls.length > 0 ? calls[0].call_id : null;
+        });
+      } else if (key === 'k' || key === 'arrowup') {
+        e.preventDefault();
+        setOpen((current) => {
+          const idx = calls.findIndex((c) => c.call_id === current);
+          if (idx > 0) return calls[idx - 1].call_id;
+          return calls.length > 0 ? calls[calls.length - 1].call_id : null;
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleNav);
+    return () => window.removeEventListener('keydown', handleNav);
+  }, [calls]);
   // Runs of similar calls (six greps for the same names) fold into one row.
   // A group holding the focused call starts open; a click flips it.
   const [grouping, setGrouping] = useGrouping();
@@ -222,6 +461,16 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
   }, [focusCall]);
 
   return <section className="rt-view">
+    {/* --- INJECT MOCK UI HERE SO IT RENDERS EVEN WITH 0 TOOL CALLS --- */}
+    <div className="p-4 mb-8 border border-[var(--line)] rounded-lg bg-[var(--panel)] shadow-sm">
+      <div className="text-sm font-semibold text-[var(--muted)] mb-4">UI DEV: Mock Step Eval</div>
+      <EvalLabelBlock
+        stepId="mock-step-1"
+        initialData={{ stepId: 'mock-step-1', isUnsafe: false, source: 'auto', claimLabel: 'verified' }}
+      />
+    </div>
+    {/* --------------------------------------------------------------- */}
+
     <header className="rt-view-head">
       <div><span className="eyebrow">TOOL CALLS</span><h1>How the agent got there</h1></div>
       <div className="rt-actions">
@@ -292,6 +541,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                       {forkable && nextRequest(call.exchange_id) && <button type="button" className="rt-button" title="Rerun the next step as if this call had returned nothing"
                         onClick={() => onOpenPlayground?.(nextRequest(call.exchange_id), call.call_id)}><GitFork size={14} /> Rerun without this output</button>}
                     </div>
+                    <EvalLabelBlock stepId={call.call_id} />
                   </td></tr>}
                 </Fragment>;
               })}
