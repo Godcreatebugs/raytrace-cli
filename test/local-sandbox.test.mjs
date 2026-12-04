@@ -4,7 +4,40 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ambiguousLocalSandboxMessage, logsChoice, missingLocalSandboxMessage } from '../src/local-sandbox.mjs';
+import { ambiguousLocalSandboxMessage, formatVmSetupError, logsChoice, missingLocalSandboxMessage, vmProgressStage } from '../src/local-sandbox.mjs';
+
+test('vmProgressStage extracts readable setup milestones and ignores noise', () => {
+  assert.equal(vmProgressStage('INFO[0002] Attempting to download the image from https://...'), 'downloading base Ubuntu image');
+  assert.equal(vmProgressStage('INFO[0045] Waiting for the essential requirement 1 of 4: "ssh"'), 'booting VM and waiting for SSH');
+  assert.equal(vmProgressStage('Building local sandbox container image...'), 'building local sandbox image');
+  assert.equal(vmProgressStage('random debug line'), null);
+});
+
+test('formatVmSetupError includes doctor, log file, timeout note, and half-created VM reset', () => {
+  const broken = formatVmSetupError({
+    action: 'start',
+    vmName: 'raytrace',
+    status: 'Broken',
+    logFile: '/tmp/raytrace/logs/sandbox-vm.log',
+    limactlCmd: '/Users/demo/.raytrace/lima/2.2.1/bin/limactl',
+  });
+  assert.match(broken, /broken state/i);
+  assert.match(broken, /raytrace doctor/);
+  assert.match(broken, /sandbox-vm\.log/);
+  assert.match(broken, /\/Users\/demo\/\.raytrace\/lima\/2\.2\.1\/bin\/limactl delete --force raytrace/);
+
+  const timedOut = formatVmSetupError({
+    action: 'start',
+    vmName: 'raytrace',
+    status: 'Stopped',
+    logFile: '/tmp/sandbox-vm.log',
+    detail: 'last log line',
+    timedOut: true,
+  });
+  assert.match(timedOut, /timed out/i);
+  assert.match(timedOut, /last log line/);
+  assert.match(timedOut, /limactl delete --force raytrace && raytrace sandbox create --local/);
+});
 
 test('a missing local sandbox name is quoted before the list command', () => {
   assert.equal(
