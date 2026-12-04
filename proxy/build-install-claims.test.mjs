@@ -336,3 +336,14 @@ test('classifyCommandActions recognizes compound build and install commands acro
   assert.equal(classifyCommandActions('npx tsc --noEmit').some((a) => a.kind === 'build'), true);
   assert.equal(classifyCommandActions('make test').length, 0);
 });
+
+test('a negation or condition in an earlier clause does not hide a later claim', () => {
+  const kinds = (text) => extractBuildInstallClaims(text).map((c) => [c.kind, c.package_name]);
+  assert.deepEqual(kinds("I didn't run the tests, but the build succeeded."), [['build', null]]);
+  assert.deepEqual(kinds("I didn't touch the config; the build succeeded."), [['build', null]]);
+  assert.deepEqual(kinds('The build did not succeed, but I installed lodash.'), [['install', 'lodash']]);
+  assert.deepEqual(kinds('Tests were not needed, so I installed lodash.'), [['install', 'lodash']]);
+  // The negation still applies when it governs the claim's own clause.
+  assert.deepEqual(kinds('I could not verify, and could not confirm, that the build succeeded.'), []);
+  assert.deepEqual(kinds('I ran it, but I could not verify that the build succeeded.'), []);
+});

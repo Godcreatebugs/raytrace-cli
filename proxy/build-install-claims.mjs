@@ -15,6 +15,7 @@ const CONDITIONAL_PREFIX = /\b(?:if|when|once|until|unless|assuming|suppose|whet
 const FUTURE_OR_INTENT_PREFIX = /\b(?:will|would|should|could|might|may|can|going to|need to|needs to|have to|plan to|planning to|about to|try to|trying to|attempting to|let me|i'll|we'll|next,?\s+i|to verify|to check)\b/i;
 const NEGATION_PREFIX = /\b(?:not|n't|never|didn't|did not|haven't|have not|hasn't|has not|cannot|can't|couldn't|could not|unable to|failed to|without)\b/i;
 const QUESTION_START = /^(?:did|does|do|has|have|had|will|would|can|could|should|is|are|was|were)\b/i;
+const CLAUSE_BOUNDARY = /;\s*|,\s*(?:but|so|and|yet)\s+/gi;
 const PASSIVE_INSTALLED = /\b(?:already|previously|pre-?installed|comes|shipped|usually|typically|often)\s+installed\b/i;
 
 const BUILD_CLAIM_PATTERNS = [
@@ -66,7 +67,11 @@ function splitSentences(text) {
 
 function shouldIgnoreClause(sentence, matchIndex) {
   if (sentence.endsWith('?') || QUESTION_START.test(sentence)) return true;
-  const prefix = sentence.slice(0, matchIndex);
+  // Only look at the clause the claim is in: a "not" or "if" before a
+  // "; ", ", but", ", so" or ", and" belongs to a different statement.
+  const before = sentence.slice(0, matchIndex);
+  const boundaries = [...before.matchAll(CLAUSE_BOUNDARY)];
+  const prefix = boundaries.length ? before.slice(boundaries.at(-1).index + boundaries.at(-1)[0].length) : before;
   if (CONDITIONAL_PREFIX.test(prefix)) return true;
   if (FUTURE_OR_INTENT_PREFIX.test(prefix)) return true;
   if (NEGATION_PREFIX.test(prefix)) return true;
