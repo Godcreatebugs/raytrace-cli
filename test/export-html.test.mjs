@@ -204,3 +204,11 @@ test('readTraces lists each call\'s network destinations from host-observed fact
     store.close();
   }
 });
+
+test('timeline steps without a status show no status badge', () => {
+  // Real timeline events (proxy/trace-view.mjs event()) carry no status.
+  const html = formatTraceHtml(sampleTrace({ events: [{ kind: 'model', title: 'Model answer', detail: 'Done', time: '2026-12-03T10:00:02.000Z', raw: '{}' }] }));
+  const timeline = html.match(/<ol class="timeline">[\s\S]*?<\/ol>/)?.[0] ?? '';
+  assert.ok(timeline.includes('<li>'), 'the sample trace has timeline steps');
+  assert.doesNotMatch(timeline, /class="badge[^"]*">unknown</);
+});

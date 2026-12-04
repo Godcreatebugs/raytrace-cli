@@ -96,7 +96,7 @@ function timelineSection(trace) {
     }
     if (ev.detail) body = `<p>${escapeHtml(ev.detail)}</p>${body}`;
     const time = ev.time ?? ev.timestamp;
-    return `<li><details${body ? '' : ' class="empty"'}><summary><span class="kind">${escapeHtml(ev.kind)}</span> ${escapeHtml(ev.title)} ${badge(ev.status)}${time ? ` <time>${escapeHtml(time)}</time>` : ''}</summary>${body}</details></li>`;
+    return `<li><details${body ? '' : ' class="empty"'}><summary><span class="kind">${escapeHtml(ev.kind)}</span> ${escapeHtml(ev.title)}${ev.status ? ` ${badge(ev.status)}` : ''}${time ? ` <time>${escapeHtml(time)}</time>` : ''}</summary>${body}</details></li>`;
   });
   return `<ol class="timeline">${items.join('')}</ol>`;
 }
@@ -129,7 +129,7 @@ function filesSection(calls) {
   }
   if (!files.size && !tooBig.size) return '<p class="muted">No file changes were recorded.</p>';
   const rows = [...files.values()].map((f) => {
-    const lines = [f.added != null ? `<span class="add">+${f.added}</span>` : '', f.removed != null ? `<span class="del">−${f.removed}</span>` : ''].filter(Boolean).join(' ');
+    const lines = [f.added != null ? `<span class="add">+${escapeHtml(String(f.added))}</span>` : '', f.removed != null ? `<span class="del">−${escapeHtml(String(f.removed))}</span>` : ''].filter(Boolean).join(' ');
     return `<tr><td><code>${escapeHtml(f.path)}</code></td><td>${escapeHtml(CHANGE_WORDS[f.status] ?? 'changed')}</td><td>${lines || '<span class="muted">—</span>'}</td></tr>`;
   });
   const big = tooBig.size ? `<p class="muted">Too big to diff: ${[...tooBig].map((p) => `<code>${escapeHtml(p)}</code>`).join(', ')}</p>` : '';
