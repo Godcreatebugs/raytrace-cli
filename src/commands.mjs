@@ -7,6 +7,7 @@ import { portOf, proxyEnv, readConfig, writeConfig } from './config.mjs';
 import { checkRunningPid, dashboardLink, healthy, portInUse, PROXY_API, proxyApi, runningPid, start, status, stop } from './proxy-process.mjs';
 import { HOOK_COMMAND, hookState, setHook } from './claude-code.mjs';
 import { ask, askSecret, confirm, interactive } from './prompt.mjs';
+import { normalizeLocalUrl } from '../proxy/providers.mjs';
 
 const say = (line = '') => console.log(line);
 const CLOUD_URL = 'https://app.raytracer.si';
@@ -128,12 +129,7 @@ function localSummaryStatus(config) {
 function validateLocalUrl(rawUrl) {
   const value = String(rawUrl ?? '').trim();
   if (!value) throw new Error('Local server URL is required (--url http://127.0.0.1:11434/v1).');
-  let parsed;
-  try { parsed = new URL(value); } catch { throw new Error('Local server URL must be a valid http:// or https:// URL.'); }
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error('Local server URL must use http:// or https://.');
-  }
-  return value.replace(/\/+$/, '');
+  return normalizeLocalUrl(value, { name: 'Local server URL', keyHint: '--api-key' });
 }
 
 async function restartProxyIfRunning() {
@@ -220,9 +216,15 @@ export async function keyCommand(which, flags = {}) {
 
 // ------------------------------------------------------------------ doctor
 
-export async function doctor() {
+export async function doctor(flags = {}) {
+  const json = Boolean(flags?.json);
   let problems = 0;
-  const line = (ok, label, detail) => { if (ok === false) problems += 1; say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}`); };
+  const collected = [];
+  const line = (ok, label, detail) => {
+    if (ok === false) problems += 1;
+    collected.push({ label, ok, detail });
+    if (!json) say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}`);
+  };
   let config;
   try { config = readConfig(); } catch (err) { config = {}; line(false, 'settings', `malformed config: ${err.message}`); }
   const port = portOf(config);
@@ -288,22 +290,37 @@ export async function doctor() {
   line(existsSync(paths.database) ? true : null, 'database', existsSync(paths.database) ? `${paths.database} (${(statSync(paths.database).size / 1e6).toFixed(1)} MB)` : 'not created yet; it is made on first start');
 
   // Local sandboxes are optional: what they lack is shown, not counted as a problem.
-  say('\nLocal sandboxes (raytrace sandbox create --local):');
+  if (!json) say('\nLocal sandboxes (raytrace sandbox create --local):');
   try {
     const { checks } = await import('./lima.mjs');
     const { vmStatus, inVm } = await import('./local-sandbox.mjs');
     let vm = null;
     try { vm = vmStatus(); } catch { /* no Lima yet */ }
     const rows = await checks({ vmRunning: vm === 'Running', runInVm: inVm });
-    for (const { ok, label, detail, fix } of rows) say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}${fix ? `\n  ${''.padEnd(22)} fix: ${fix}` : ''}`);
-    if (vm) say(`· ${'vm'.padEnd(22)} raytrace: ${vm.toLowerCase()}`);
-    else if (rows.every((row) => row.ok !== false)) say(`· ${'vm'.padEnd(22)} not created yet; the first local sandbox makes it`);
+    for (const { ok, label, detail, fix } of rows) {
+      collected.push({ label, ok, detail, ...(fix ? { fix } : {}) });
+      if (!json) say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}${fix ? `\n  ${''.padEnd(22)} fix: ${fix}` : ''}`);
+    }
+    if (vm) {
+      const detail = `raytrace: ${vm.toLowerCase()}`;
+      collected.push({ label: 'vm', ok: null, detail });
+      if (!json) say(`· ${'vm'.padEnd(22)} ${detail}`);
+    } else if (rows.every((row) => row.ok !== false)) {
+      const detail = 'not created yet; the first local sandbox makes it';
+      collected.push({ label: 'vm', ok: null, detail });
+      if (!json) say(`· ${'vm'.padEnd(22)} ${detail}`);
+    }
   } catch (err) {
-    say(`· ${'vm checks'.padEnd(22)} skipped (${err.message})`);
+    const detail = `skipped (${err.message})`;
+    collected.push({ label: 'vm checks', ok: null, detail });
+    if (!json) say(`· ${'vm checks'.padEnd(22)} ${detail}`);
   }
 
-  say(problems ? `\n${problems} problem${problems === 1 ? '' : 's'} found.` : '\nNo problems found.');
+  const result = { checks: collected, problems };
+  if (json) say(JSON.stringify(result, null, 2));
+  else say(problems ? `\n${problems} problem${problems === 1 ? '' : 's'} found.` : '\nNo problems found.');
   if (problems) process.exitCode = 1;
+  return result;
 }
 
 // ------------------------------------------------------------------ codex

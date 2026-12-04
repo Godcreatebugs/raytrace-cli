@@ -25,6 +25,40 @@
 - **A sandbox isn't found:** `raytrace auth status` shows which account you're
   signed in as. Sandboxes belong to the account that made them.
 
+## FAQ
+
+- **Which Node.js version is required, and why?** Node.js **22.16+** (on the
+  22.x line) or **24+** (Node 23 is not supported). RayTrace stores recorded
+  evidence using `node:sqlite` with SQLite **FTS5** full-text search, which is
+  built into Node 22.16+ and 24+, while 22.13–22.15 and 23.x ship `node:sqlite`
+  without FTS5. See [What you need](../CONTRIBUTING.md#what-you-need) (the PyPI
+  package bundles its own Node.js).
+- **Which platforms do local sandboxes support?** **macOS** (13.5+ uses Apple
+  Virtualization; older macOS needs QEMU) and **Linux** (Lima, QEMU, and
+  `/dev/kvm` access recommended), on arm64 and x64. Native **Windows** does not
+  support local sandboxes directly; run them inside **WSL2** or use cloud
+  sandboxes instead — see [RayTrace on Windows](windows.md) and
+  [First local sandbox setup](#first-local-sandbox-setup).
+- **How do I read `raytrace doctor` output?** `✓` means passed, `✗` means
+  missing or failing, and `·` means optional, unconfigured, or stopped. Only core
+  `✗` lines increment the problem count and set exit code `1`; lines under
+  `Local sandboxes` only affect `sandbox create --local` and print a `fix:`
+  command when something is missing. Pass `--json` for `{ checks, problems }`.
+  See [Command reference](commands.md#local-daemon--setup) and
+  [First local sandbox setup](#first-local-sandbox-setup).
+- **Where do logs live?** Under `~/.raytrace/logs/` (or `$RAYTRACE_HOME/logs/`
+  when `RAYTRACE_HOME` is set): `proxy.log` for the local proxy and dashboard,
+  `sandbox-vm.log` for Lima VM setup, and `mcp-<action>-<name>-*.log` for MCP
+  sandbox actions. See [Find the VM and its logs](#find-the-vm-and-its-logs).
+- **How do I run a checkout without touching my real setup?** Set
+  `RAYTRACE_HOME` to a separate directory, pick another `RAYTACE_PORT` if your
+  main proxy is running on `8797`, and pass `--no-claude-code` to `setup`:
+  ```sh
+  mkdir -p /tmp/rt && echo RAYTACE_PORT=18797 > /tmp/rt/config.env
+  RAYTRACE_HOME=/tmp/rt node bin/raytrace.mjs setup --no-claude-code
+  ```
+  See [Set up](../CONTRIBUTING.md#set-up).
+
 ## Git in a connected sandbox
 
 A refusal from RayTrace comes back as git's own error (`remote: ...` or

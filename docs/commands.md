@@ -21,7 +21,7 @@ Commands for running RayTrace locally on your machine (proxy, Claude Code hook, 
 | `raytrace stop` | Stop the local RayTrace daemon. |
 | `raytrace status` | Show local proxy status, hook state, and data directory. |
 | `raytrace open` | Open the local dashboard in your browser and sign it in. |
-| `raytrace doctor` | Check Node, settings, Claude Code hook, proxy, bridge, and local VM prerequisites. |
+| `raytrace doctor [--json]` | Check Node, settings, Claude Code hook, proxy, bridge, and local VM prerequisites (`--json` prints checks and problem count as JSON). |
 | `raytrace uninstall [--purge] [--yes]` | Stop RayTrace and remove the Claude Code hook. `--purge` also removes `~/.raytrace` and the local Lima VM. |
 | `raytrace --version` (`-v`) | Print the installed CLI version. |
 
@@ -129,7 +129,7 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 |---|---|
 | `raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]` | Compress and upload a local sandbox's recorded evidence to `https://app.raytracer.si`. |
 | `raytrace upload status` | Show your cloud plan's evidence storage usage. |
-| `raytrace export <trace-id> [--format markdown\|json] [--output <file>]` | Export a recorded trace to Markdown or JSON. |
+| `raytrace export <trace-id> [--format markdown\|json\|html\|otlp] [--output <file>]` | Export a recorded trace to Markdown, JSON,, offline HTML, or [OTLP/JSON](otlp-export.md). |
 | `raytrace share <trace-id> [--fork]` | Create a time-limited cloud share link (`--fork` permits viewers to run isolated Playground replays without your credentials). |
 | `raytrace share --list` | List your active share links. |
 | `raytrace share --revoke <share-id>` | Revoke an active share link. |

@@ -89,6 +89,19 @@ test('localProviderConfig validates URL/model pairs and normalizes trailing slas
   assert.throws(() => localProviderConfig({ RAYTACE_LOCAL_MODEL: 'qwen2.5:7b' }), /RAYTACE_LOCAL_URL/);
   assert.throws(() => localProviderConfig({ RAYTACE_LOCAL_URL: 'not-a-url', RAYTACE_LOCAL_MODEL: 'qwen2.5:7b' }), /valid http/);
   assert.throws(() => localProviderConfig({ RAYTACE_LOCAL_URL: 'ftp://127.0.0.1:11434/v1', RAYTACE_LOCAL_MODEL: 'qwen2.5:7b' }), /http:\/\/ or https:\/\//);
+  for (const url of ['https://user:password@llm.local/v1', 'https://llm.local/v1#fragment']) {
+    assert.throws(() => localProviderConfig({ RAYTACE_LOCAL_URL: url, RAYTACE_LOCAL_MODEL: 'example' }), /credentials or a fragment/);
+  }
+});
+
+test('local summary endpoint appends the path before preserving query parameters', async () => {
+  const config = localProviderConfig({ RAYTACE_LOCAL_URL: 'https://llm.local/v1///?api-version=1&suffix=a/', RAYTACE_LOCAL_MODEL: 'example' });
+  let requested;
+  await requestLocalChatCompletion(config, { user: 'hello', fetchImpl: async (url) => {
+    requested = url;
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }));
+  } });
+  assert.equal(requested, 'https://llm.local/v1/chat/completions?api-version=1&suffix=a/');
 });
 
 test('requestLocalChatCompletion calls /chat/completions, strips <think> blocks, and surfaces failures', async () => {

@@ -5,6 +5,7 @@ import { trustedOrigin as originAllowed, trustedRequest, hasToken, hasSession, s
 import { ensureToken } from './local-token.mjs';
 /** Local API recorder. Point a compatible client at http://127.0.0.1:8797. */
 import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
 import { realpathSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -969,11 +970,34 @@ const server = createServer(async (req, res) => {
   const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rtp-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
     ? { session_id: sessionId, session_started_at: new Date(sessionStartedAt).toISOString() } : fallbackSession;
   const requestPayload = routed.payload;
+  const upstreamAbort = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
   try {
-    const response = await fetch(routed.url, { method: req.method, headers: routed.headers, body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : routed.body, duplex: 'half' });
-    const responseBody = Buffer.from(await response.arrayBuffer()); let responsePayload = null;
+    const response = await fetch(routed.url, { method: req.method, headers: routed.headers, body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : routed.body, duplex: 'half', signal: upstreamAbort.signal });
     const contentType = response.headers.get('content-type') || '';
-    if (responseBody.length <= maxBodyBytes) {
+    const streaming = contentType.includes('text/event-stream');
+    let responseBody; let responseBytes; let responseSha;
+    if (streaming) {
+      const downstreamHeaders = Object.fromEntries(response.headers);
+      delete downstreamHeaders['content-encoding'];
+      delete downstreamHeaders['transfer-encoding'];
+      delete downstreamHeaders['content-length'];
+      res.writeHead(response.status, downstreamHeaders);
+      const chunks = []; let bytes = 0; let capture = true; const digest = createHash('sha256');
+      for await (const part of response.body ?? []) {
+        const chunk = Buffer.from(part); bytes += chunk.length; digest.update(chunk);
+        if (capture && bytes <= maxBodyBytes) chunks.push(chunk);
+        else { capture = false; chunks.length = 0; }
+        if (!res.write(chunk)) await once(res, 'drain', { signal: upstreamAbort.signal });
+      }
+      responseBody = capture ? Buffer.concat(chunks) : null;
+      responseBytes = bytes; responseSha = digest.digest('hex');
+      // The client has every byte; finish its response now so a failure while
+      // recording below can't cut off a stream that already completed.
+      res.end();
+    } else { responseBody = Buffer.from(await response.arrayBuffer()); responseBytes = responseBody.length; responseSha = hash(responseBody); }
+    let responsePayload = null;
+    if (responseBody && responseBody.length <= maxBodyBytes) {
       if (contentType.includes('application/json')) try { responsePayload = JSON.parse(responseBody); } catch { /* record hash */ }
       else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
     }
@@ -985,14 +1009,22 @@ const server = createServer(async (req, res) => {
     }
     const completedAt = new Date().toISOString();
     const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: responsePayload } });
-    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBody.length, sha256: hash(responseBody), payload: responsePayload && redact(responsePayload) } });
+    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
     // fetch decodes compressed bodies; original encoding/length no longer apply.
+    if (streaming) return;
     const downstreamHeaders = Object.fromEntries(response.headers);
     delete downstreamHeaders['content-encoding'];
     delete downstreamHeaders['transfer-encoding'];
     downstreamHeaders['content-length'] = String(responseBody.length);
     res.writeHead(response.status, downstreamHeaders); res.end(responseBody);
-  } catch (error) { await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null }); res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
+  } catch (error) {
+    // The client went away (e.g. Ctrl-C) and we stopped the upstream request on
+    // purpose: that is a cancel, not a proxy error, and there is no one to answer.
+    if (upstreamAbort.signal.aborted) { res.destroy(); return; }
+    await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
+    if (res.headersSent) { if (!res.writableEnded) res.destroy(); }
+    else { res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
+  }
 });
 server.on('error', (error) => {
   if (error.code === 'EADDRINUSE') console.error(`RayTrace proxy could not start: port ${port} is already in use. Stop the existing proxy, then try again.`);

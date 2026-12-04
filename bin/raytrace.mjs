@@ -16,16 +16,16 @@ On this machine:
                                             --openrouter-key turns on local summaries)
   raytrace start | stop | status            the local proxy and dashboard process
   raytrace open                             open the local dashboard and sign the browser in
-  raytrace doctor                           what this machine has and lacks
+  raytrace doctor [--json]                  what this machine has and lacks
   raytrace uninstall [--purge] [--yes]      stop RayTrace and remove the Claude Code hook; --purge
                                             also deletes the local sandbox VM and ~/.raytrace
   raytrace --version | -v                   print the installed version (a newer published one is
                                             noted on each command; RAYTRACE_NO_UPDATE_CHECK=1: don't)
 
 Get started in the cloud:
-  1. raytrace auth login             sign in, or create your account, in the browser
-  2. raytrace sandbox create         from a Git repository: upload it to a new sandbox
-  3. raytrace connect <sandbox-id> --claude
+1. raytrace auth login             sign in, or create your account, in the browser
+2. raytrace sandbox create         from a Git repository: upload it to a new sandbox
+3. raytrace connect <sandbox-id> --claude
                                      a terminal in it, with Claude Code running (or --codex)
 
 Authentication:
@@ -112,8 +112,8 @@ Traces, sharing & PR reports:
   raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]
                                             upload a local sandbox's evidence to https://app.raytracer.si
   raytrace upload status                    show cloud evidence storage usage
-  raytrace export <trace-id> [--format markdown|json] [--output <file>]
-                                            export a recorded trace to Markdown or JSON
+  raytrace export <trace-id> [--format markdown|json|html|otlp] [--output <file>]
+                                            export a recorded trace to Markdown, JSON, HTML or OTLP/JSON
   raytrace share <trace-id> [--fork]        create a time-limited cloud share link
   raytrace share --list | --revoke <id>     list or revoke active share links
   raytrace report <trace-id> [--pr <number>] [--sandbox <rtp-id>] [--link] [--dry-run]
@@ -419,7 +419,7 @@ if (command === 'upload') {
 }
 
 if (command === 'export') {
-  const usage = 'Usage: raytrace export <trace-id> [--format json|markdown] [--output <file>] | raytrace export --dataset [--since <date>] [--agent <name>] [--output <file.jsonl>]';
+  const usage = 'Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>] | raytrace export --dataset [--since <date>] [--agent <name>] [--output <file.jsonl>]';
   let parsed;
   try {
     parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
@@ -458,8 +458,8 @@ if (command === 'export') {
     process.exit(2);
   }
   const format = parsed.values.format ?? 'markdown';
-  if (format !== 'markdown' && format !== 'json') {
-    console.error(`Invalid format: ${format}. Expected 'markdown' or 'json'.`);
+  if (!['markdown', 'json', 'html', 'otlp'].includes(format)) {
+    console.error(`Invalid format: ${format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
     process.exit(2);
   }
   const { exportCommand } = await import('../src/export.mjs');
@@ -543,10 +543,12 @@ const commandOptions = {
     'no-start': { type: 'boolean' },
     'openrouter-key': { type: 'string' },
   },
+  doctor: { json: { type: 'boolean' } },
   uninstall: { purge: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' } },
 };
 const commandUsage = {
   setup: 'Usage: raytrace setup [--yes] [--no-claude-code] [--no-start] [--openrouter-key <key>]',
+  doctor: 'Usage: raytrace doctor [--json]',
   uninstall: 'Usage: raytrace uninstall [--purge] [--yes]',
 };
 let flags;
@@ -560,7 +562,7 @@ const actions = {
   stop: () => commands.stopCommand(),
   status: () => commands.statusCommand(),
   open: () => commands.openCommand(),
-  doctor: () => commands.doctor(),
+  doctor: () => commands.doctor(flags),
   uninstall: () => commands.uninstall(flags),
 };
 const run = actions[command];

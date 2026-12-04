@@ -70,6 +70,19 @@ test('summaryRequest stays within the combined token budget and produces a stabl
   assert.equal(key, again.key); // deterministic for identical compacted input+model
 });
 
+test('summary input remains bounded and valid JSON for many escaped tool results', () => {
+  const entry = { payload: { input: [] }, response: { status: 'completed', output: [] } };
+  const results = Array.from({ length: 80 }, (_, i) => ({ from: `tool-${i}`, output: '\\"\n'.repeat(300) }));
+  for (const request of [summaryRequest(entry, 'ex', 'model', results).payload.input,
+    localSummaryRequest(entry, 'ex', 'model', results).user]) {
+    assert.ok(request.length <= 1400, `input was ${request.length} characters`);
+    const value = JSON.parse(request);
+    assert.ok(value.result.length > 0);
+    assert.equal(value.result.length + value.omitted_results, 80);
+    assert.equal(value.result[0].from, 'tool-0');
+  }
+});
+
 test('parseSummary requires a completed response with text', () => {
   assert.throws(() => parseSummary({ status: 'incomplete' }), /incomplete/);
   assert.throws(() => parseSummary({ status: 'completed', output: [] }), /no text/);

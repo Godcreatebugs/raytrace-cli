@@ -3,8 +3,11 @@ import { resolve } from 'node:path';
 import { paths } from './paths.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { formatTraceHtml } from './export-html.mjs';
+import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 
 const VERSION = '1.0.0';
+export const FORMATS = ['markdown', 'json', 'html', 'otlp'];
 export const DATASET_SCHEMA_VERSION = '1.0.0';
 
 const SECRET_PATTERNS = [
@@ -444,18 +447,18 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
   }
 
   if (!traceId || !traceId.trim()) {
-    throw new Error('Trace ID is required. Usage: raytrace export <trace-id> [--format json|markdown] [--output <file>]');
+    throw new Error('Trace ID is required. Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]');
   }
   const cleanId = traceId.trim();
   const cleanFormat = format?.toLowerCase() ?? 'markdown';
-  if (cleanFormat !== 'markdown' && cleanFormat !== 'json') {
-    throw new Error(`Invalid format: ${format}. Expected 'markdown' or 'json'.`);
+  if (!FORMATS.includes(cleanFormat)) {
+    throw new Error(`Invalid format: ${format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
   }
 
   const store = openEvidenceStore(dbPath, { readOnly: true });
   let trace;
   try {
-    const traces = await readTraces(store, { turnId: cleanId, includeHistory: true, evidence: true });
+    const traces = await readTraces(store, { turnId: cleanId, includeHistory: true, evidence: true, includeActivity: cleanFormat === 'otlp' });
     trace = traces.find((t) => t.id === cleanId) || traces[0];
   } finally {
     store.close();
@@ -465,13 +468,18 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
     throw new Error(`Trace not found: ${cleanId}`);
   }
 
-  const content = cleanFormat === 'json' ? formatTraceJson(trace) : formatTraceMarkdown(trace);
+  const content = cleanFormat === 'json' ? formatTraceJson(trace)
+    : cleanFormat === 'html' ? formatTraceHtml(trace)
+      : cleanFormat === 'otlp' ? formatTraceOtlp(trace)
+      : formatTraceMarkdown(trace);
 
   if (output) {
     writeOutputFile(output, content);
+    if (cleanFormat === 'otlp' && process.env.RAYTRACE_OTLP_ENDPOINT) await sendOtlp(content, process.env.RAYTRACE_OTLP_ENDPOINT);
     return content;
   }
 
+  if (cleanFormat === 'otlp' && process.env.RAYTRACE_OTLP_ENDPOINT) await sendOtlp(content, process.env.RAYTRACE_OTLP_ENDPOINT);
   console.log(content);
   return content;
 }
