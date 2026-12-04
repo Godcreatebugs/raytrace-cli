@@ -336,3 +336,11 @@ test('classifyCommandActions recognizes compound build and install commands acro
   assert.equal(classifyCommandActions('npx tsc --noEmit').some((a) => a.kind === 'build'), true);
   assert.equal(classifyCommandActions('make test').length, 0);
 });
+
+test('extracts install claims that name a version specifier or extras', () => {
+  const names = (text) => extractBuildInstallClaims(text).map((c) => c.package_name);
+  assert.deepEqual(names('I installed `pandas==2.0`.'), ['pandas']);
+  assert.deepEqual(names('Successfully installed requests>=2.31 for the client.'), ['requests']);
+  assert.deepEqual(names("I've installed `uvicorn[standard]`."), ['uvicorn']);
+  assert.deepEqual(names('Package `numpy~=1.26` was installed.'), ['numpy']);
+});

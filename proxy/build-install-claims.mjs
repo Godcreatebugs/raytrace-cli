@@ -31,9 +31,9 @@ const GENERIC_INSTALL_CLAIM_PATTERNS = [
 ];
 
 const SPECIFIC_INSTALL_CLAIM_PATTERNS = [
-  /\b(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+)?installed\s+(?:the\s+)?(?:(?:package|library|dependency|module|cli|tool)\s+)?[`'"]?(@?[a-z0-9][a-z0-9._/@-]{0,80})[`'"]?(?=$|[\s.,;!?)])/i,
-  /\b(?:successfully\s+)?installed\s+(?:the\s+)?(?:(?:package|library|dependency|module|cli|tool)\s+)?[`'"]?(@?[a-z0-9][a-z0-9._/@-]{0,80})[`'"]?(?=$|[\s.,;!?)])/i,
-  /\b(?:package|dependency|library|module)\s+[`'"]?(@?[a-z0-9][a-z0-9._/@-]{0,80})[`'"]?\s+(?:has\s+been|was|is\s+now)\s+installed\b/i,
+  /\b(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+)?installed\s+(?:the\s+)?(?:(?:package|library|dependency|module|cli|tool)\s+)?[`'"]?(@?[a-z0-9][a-z0-9._/@=<>~!\[\]-]{0,80})[`'"]?(?=$|[\s.,;!?)])/i,
+  /\b(?:successfully\s+)?installed\s+(?:the\s+)?(?:(?:package|library|dependency|module|cli|tool)\s+)?[`'"]?(@?[a-z0-9][a-z0-9._/@=<>~!\[\]-]{0,80})[`'"]?(?=$|[\s.,;!?)])/i,
+  /\b(?:package|dependency|library|module)\s+[`'"]?(@?[a-z0-9][a-z0-9._/@=<>~!\[\]-]{0,80})[`'"]?\s+(?:has\s+been|was|is\s+now)\s+installed\b/i,
 ];
 
 const INSTALL_STOPWORDS = new Set([
