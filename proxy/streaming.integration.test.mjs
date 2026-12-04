@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { readToken } from './local-token.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 
 test('forwards streamed model data before the upstream response finishes', { timeout: 15000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'raytrace-streaming-'));
@@ -85,4 +86,8 @@ test('cancelling the client stream closes the upstream request', { timeout: 1500
   let timer;
   try { await Promise.race([upstreamClosed, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('upstream was not closed')), 3000); })]); }
   finally { clearTimeout(timer); }
+  // A client cancel is not a proxy failure: nothing lands in proxy_errors.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const db = new DatabaseSync(join(directory, 'evidence.db'), { readOnly: true });
+  try { assert.equal(db.prepare('SELECT COUNT(*) AS n FROM proxy_errors').get().n, 0); } finally { db.close(); }
 });
