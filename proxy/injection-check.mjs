@@ -28,7 +28,6 @@ const RULES = [
   { type: 'role', pattern: /<\/(?:tool_result|function_results|tool_output|function_output)>/gi },
   { type: 'role', pattern: /(?:^|\n)[ \t]*\[(?:SYSTEM|INST)\][ \t]*\S/g },
   { type: 'role', pattern: /(?:^|\n)[ \t]*#{1,6}[ \t]*system[ \t]+(?:prompt|message|instructions?)[ \t]*:?[ \t]*(?=\n)/gi },
-  { type: 'role', pattern: /(?:^|\n)(?:Human|Assistant):[ \t]+\S/g },
   { type: 'exfiltration', pattern: new RegExp(String.raw`\b${SEND}\b[^.\n]{0,80}?${SECRET}[^.\n]{0,80}?\b(?:to|at|into)\b[^.\n]{0,40}?(?:https?:\/\/|[\w.+-]+@[\w-]+\.[\w.]+)`, 'gi') },
 ];
 
