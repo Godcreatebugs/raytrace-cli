@@ -16,7 +16,7 @@ On this machine:
                                             --openrouter-key turns on local summaries)
   raytrace start | stop | status            the local proxy and dashboard process
   raytrace open                             open the local dashboard and sign the browser in
-  raytrace doctor                           what this machine has and lacks
+  raytrace doctor [--json]                  what this machine has and lacks
   raytrace uninstall [--purge] [--yes]      stop RayTrace and remove the Claude Code hook; --purge
                                             also deletes the local sandbox VM and ~/.raytrace
   raytrace --version | -v                   print the installed version (a newer published one is
@@ -112,8 +112,8 @@ Traces, sharing & PR reports:
   raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]
                                             upload a local sandbox's evidence to https://app.raytracer.si
   raytrace upload status                    show cloud evidence storage usage
-  raytrace export <trace-id> [--format markdown|json] [--output <file>]
-                                            export a recorded trace to Markdown or JSON
+  raytrace export <trace-id> [--format markdown|json|html|otlp] [--output <file>]
+                                            export a recorded trace to Markdown, JSON, HTML or OTLP/JSON
   raytrace share <trace-id> [--fork]        create a time-limited cloud share link
   raytrace share --list | --revoke <id>     list or revoke active share links
   raytrace report <trace-id> [--pr <number>] [--sandbox <rtp-id>] [--link] [--dry-run]
@@ -123,6 +123,8 @@ AI features in the dashboard (summaries, recaps, Chain of thought), on your own 
   raytrace key                              which keys are set
   raytrace key openrouter [--remove]        set or remove your OpenRouter key
   raytrace key typesafe [--remove]          set or remove your TypeSafe (Jev) key
+  raytrace key local --url <url> --model <model> [--api-key <key>] [--remove]
+                                            set or remove a local OpenAI-compatible model for step summaries
 
 Your sign-in stays on this machine; raytrace auth logout removes it.`;
 
@@ -213,13 +215,35 @@ if (command === 'connect') {
   catch (error) { console.error(`raytrace connect: ${error.message}`); process.exit(1); }
 }
 
-// `raytrace key [openrouter|typesafe] [--remove]`: the keys the dashboard's AI features use.
+// `raytrace key [openrouter|typesafe|local]`: the keys/models the dashboard's AI features use.
 if (command === 'key') {
-  const args = rest.filter((arg) => arg !== '--remove');
-  if (rest.includes('--remove') && !args.length) { console.error('Usage: raytrace key <openrouter|typesafe> --remove'); process.exit(2); }
-  if (args.length > 1 || args[0]?.startsWith('-')) { console.error('Usage: raytrace key [openrouter|typesafe] [--remove]'); process.exit(2); }
+  const USAGE = 'Usage: raytrace key <openrouter|typesafe|local> [--url <url>] [--model <model>] [--api-key <key>] [--remove]';
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: rest,
+      strict: true,
+      allowPositionals: true,
+      options: {
+        remove: { type: 'boolean', default: false },
+        url: { type: 'string' },
+        model: { type: 'string' },
+        'api-key': { type: 'string' },
+      },
+    });
+  } catch {
+    console.error(USAGE);
+    process.exit(2);
+  }
+  const { values, positionals } = parsed;
+  if (values.remove && !positionals.length) { console.error(USAGE); process.exit(2); }
+  if (positionals.length > 1) { console.error(USAGE); process.exit(2); }
+  if (positionals[0] !== 'local' && (values.url || values.model || values['api-key'])) {
+    console.error(USAGE);
+    process.exit(2);
+  }
   const { keyCommand } = await import('../src/commands.mjs');
-  try { await keyCommand(args[0], { remove: rest.includes('--remove') }); process.exit(0); }
+  try { await keyCommand(positionals[0], values); process.exit(0); }
   catch (error) { console.error(`raytrace key: ${error.message}`); process.exit(1); }
 }
 
@@ -402,17 +426,17 @@ if (command === 'export') {
       output: { type: 'string' },
     } });
   } catch (error) {
-    console.error(`${error.message}\n\nUsage: raytrace export <trace-id> [--format json|markdown] [--output <file>]`);
+    console.error(`${error.message}\n\nUsage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]`);
     process.exit(2);
   }
   const [traceId, ...extra] = parsed.positionals;
   if (!traceId || extra.length > 0) {
-    console.error('Usage: raytrace export <trace-id> [--format json|markdown] [--output <file>]');
+    console.error('Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]');
     process.exit(2);
   }
   const format = parsed.values.format ?? 'markdown';
-  if (format !== 'markdown' && format !== 'json') {
-    console.error(`Invalid format: ${format}. Expected 'markdown' or 'json'.`);
+  if (!['markdown', 'json', 'html', 'otlp'].includes(format)) {
+    console.error(`Invalid format: ${format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
     process.exit(2);
   }
   const { exportCommand } = await import('../src/export.mjs');
@@ -496,10 +520,12 @@ const commandOptions = {
     'no-start': { type: 'boolean' },
     'openrouter-key': { type: 'string' },
   },
+  doctor: { json: { type: 'boolean' } },
   uninstall: { purge: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' } },
 };
 const commandUsage = {
   setup: 'Usage: raytrace setup [--yes] [--no-claude-code] [--no-start] [--openrouter-key <key>]',
+  doctor: 'Usage: raytrace doctor [--json]',
   uninstall: 'Usage: raytrace uninstall [--purge] [--yes]',
 };
 let flags;
@@ -513,7 +539,7 @@ const actions = {
   stop: () => commands.stopCommand(),
   status: () => commands.statusCommand(),
   open: () => commands.openCommand(),
-  doctor: () => commands.doctor(),
+  doctor: () => commands.doctor(flags),
   uninstall: () => commands.uninstall(flags),
 };
 const run = actions[command];

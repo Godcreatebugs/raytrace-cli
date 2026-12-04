@@ -2,6 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readTraces } from './trace-view.mjs';
 
+test('file edit claims compare only to earlier observed snapshots', async () => {
+ const request={payload:{model:'test',input:[]}};
+ const rows=[{span_id:'first',trace_id:'trace',session_id:'session',provider:'test',timestamp:'2026-01-01T00:00:00Z',completed_at:'2026-01-01T00:00:01Z',promptTitle:'edit',request,
+   response:{payload:{output:[{type:'function_call',call_id:'call',name:'Write',arguments:'{}'}]}}},
+  {span_id:'second',trace_id:'trace',session_id:'session',provider:'test',timestamp:'2026-01-01T00:00:03Z',completed_at:'2026-01-01T00:00:04Z',promptTitle:'edit',request,
+   response:{payload:{output:[{type:'message',content:'Updated `src/missing.js`.'}]}}}];
+ const db={exchangeRows:async()=>rows,divergence:async()=>[],descendants:async()=>[],snapshotsForCalls:async()=>new Map([['call',{taken_at:'2026-01-01T00:00:02Z',changes:[{path:'src/other.js'}]}]])};
+ const [trace]=await readTraces(db,{includeHistory:true});
+ assert.deepEqual(trace.events.find((event)=>event.title==='Model answer').fileClaims,[{path:'src/missing.js',observedSnapshots:1}]);
+ db.snapshotsForCalls=async()=>new Map([['call',{taken_at:'2026-01-01T00:00:05Z',changes:[{path:'src/other.js'}]}]]);
+ const [future]=await readTraces(db,{includeHistory:true});
+ assert.equal(future.events.find((event)=>event.title==='Model answer').fileClaims,undefined);
+});
+
 test('reused call IDs stay session-scoped and ambiguous same-session IDs stay unavailable',async()=>{
  const make=(id,session)=>({span_id:id,trace_id:id,session_id:session,provider:'test',timestamp:'2026-11-03T00:00:00Z',promptTitle:'test',request:{payload:{input:[]}},response:{payload:{output:[{type:'function_call',call_id:'reused',name:id,arguments:'{}'}]}}});
  const rows=[make('one','a'),make('two','b')];
@@ -20,10 +34,12 @@ test('reused call IDs do not inherit another exchange’s runtime evidence', asy
  const db={exchangeRows:async()=>rows,divergence:async()=>[
    {span_id:'first',output_index:0,call_id:'reused',outcome:'executed',pid:11,kernel_confirmed:1,status:'completed'},
    {span_id:'second',output_index:0,call_id:'reused',outcome:'executed',pid:22,kernel_confirmed:1,status:'failed'}],
-   descendants:async()=>[],snapshotsForCalls:async()=>new Map([['reused',{changed:true,changes:[{path:'wrong.js'}]}]])};
- const [trace]=await readTraces(db,{includeHistory:true});
+   descendants:async()=>[],snapshotsForCalls:async()=>new Map([['reused',{changed:true,changes:[{path:'wrong.js'}]}]]),
+   activityFactsForCalls:async()=>new Map([['reused',[{kind:'network',subject:'example.test'}]]])};
+ const [trace]=await readTraces(db,{includeHistory:true,includeActivity:true});
  assert.deepEqual(trace.callVerifications.map((call)=>call.pid),[11,22]);
  assert.ok(trace.callVerifications.every((call)=>call.snapshot===null));
+ assert.ok(trace.callVerifications.every((call)=>call.network.length===0 && call.activity.length===0));
 });
 
 test('synthesizes terminal tool results for proposed calls with no subsequent exchange', async () => {
