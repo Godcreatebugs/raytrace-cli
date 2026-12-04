@@ -16,6 +16,7 @@ import { detectBuildInstallClaims } from './build-install-claims.mjs';
 import { injectionSignals, toolResultText } from './injection-check.mjs';
 import { checkFileClaims } from './file-claims.mjs';
 import { evaluateCallFileViolations, loadFilePolicy } from '../src/file-policy.mjs';
+import { checkTestClaims } from './test-claims.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
 function toolKind(name) { const lower = name.toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
@@ -463,18 +464,24 @@ export async function readTraces(db, {
         ...(includeActivity ? { activity: activityFacts.get(origin.call_id) ?? [] } : {}),
       };
     });
-    // Compare only with snapshots from earlier calls; later edits cannot
-    // corroborate a claim the model already made.
+    // Compare only with snapshots and calls from earlier exchanges; later
+    // runs cannot corroborate a claim the model already made.
     const preceding = [];
+    const precedingCalls = [];
+    const inSandbox = Boolean(trace.sandboxId) || trace.callVerifications.some((entry) => entry.kernel_confirmed || entry.status === 'not_executed');
     for (const step of trace.events) {
       if (step.title.startsWith('Tool call:')) {
         const call = trace.callVerifications.find((entry) => entry.exchange_id === step.exchange_id && entry.output_index === step.output_index);
+        if (call) precedingCalls.push({ exchangeId: step.exchange_id, call });
         if (call?.snapshot) preceding.push({ exchangeId: step.exchange_id, snapshot: call.snapshot });
       } else if (step.title === 'Model answer') {
         let raw; try { raw = JSON.parse(step.raw); } catch { continue; }
-        const warnings = checkFileClaims(extractText(raw), preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
+        const answerText = extractText(raw);
+        const warnings = checkFileClaims(answerText, preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
           Number.isFinite(Date.parse(entry.snapshot.taken_at)) && Date.parse(entry.snapshot.taken_at) <= Date.parse(step.time)).map((entry) => entry.snapshot));
         if (warnings.length) step.fileClaims = warnings;
+        const testWarnings = checkTestClaims(answerText, precedingCalls.filter((entry) => entry.exchangeId !== step.exchange_id).map((entry) => entry.call), inSandbox);
+        if (testWarnings.length) step.testClaims = testWarnings;
       }
     }
   }

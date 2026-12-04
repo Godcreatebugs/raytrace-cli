@@ -7,7 +7,8 @@ import { type RequestMetric } from './request-metrics';
 export type Origin = { trace_id: string; exchange_id: string; name: string };
 
 export type EventKind = 'model' | 'search' | 'read' | 'edit' | 'test';
-export type TraceEvent = { kind: EventKind; title: string; detail: string; time: string; raw: string; exchange_id?: string; output_index?: number; fileClaims?: { path: string; observedSnapshots: number }[];
+export type TestClaimWarning = { reason: 'no_test_run' | 'not_executed' | 'test_failed'; claim: string; summary: string; detail?: string; command?: string; exit_code?: number | null; observedRuns: number };
+export type TraceEvent = { kind: EventKind; title: string; detail: string; time: string; raw: string; exchange_id?: string; output_index?: number; fileClaims?: { path: string; observedSnapshots: number }[]; testClaims?: TestClaimWarning[];
   /** Possible prompt-injection signs in a tool result (proxy/injection-check.mjs). */
   injection?: { type: 'override' | 'role' | 'exfiltration' | 'hidden'; label: string; excerpt: string; count: number }[] };
 
