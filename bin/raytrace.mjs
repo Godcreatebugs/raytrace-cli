@@ -16,7 +16,7 @@ On this machine:
                                             --openrouter-key turns on local summaries)
   raytrace start | stop | status            the local proxy and dashboard process
   raytrace open                             open the local dashboard and sign the browser in
-  raytrace doctor                           what this machine has and lacks
+  raytrace doctor [--json]                  what this machine has and lacks
   raytrace uninstall [--purge] [--yes]      stop RayTrace and remove the Claude Code hook; --purge
                                             also deletes the local sandbox VM and ~/.raytrace
   raytrace --version | -v                   print the installed version (a newer published one is
@@ -520,10 +520,12 @@ const commandOptions = {
     'no-start': { type: 'boolean' },
     'openrouter-key': { type: 'string' },
   },
+  doctor: { json: { type: 'boolean' } },
   uninstall: { purge: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' } },
 };
 const commandUsage = {
   setup: 'Usage: raytrace setup [--yes] [--no-claude-code] [--no-start] [--openrouter-key <key>]',
+  doctor: 'Usage: raytrace doctor [--json]',
   uninstall: 'Usage: raytrace uninstall [--purge] [--yes]',
 };
 let flags;
@@ -537,7 +539,7 @@ const actions = {
   stop: () => commands.stopCommand(),
   status: () => commands.statusCommand(),
   open: () => commands.openCommand(),
-  doctor: () => commands.doctor(),
+  doctor: () => commands.doctor(flags),
   uninstall: () => commands.uninstall(flags),
 };
 const run = actions[command];
