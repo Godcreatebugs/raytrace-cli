@@ -76,17 +76,27 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 
 ### Claiming work
 
-1. **Pick an open issue that nobody has been assigned.** Issues labelled
-   `good first issue` are the place to start.
-2. **Comment to ask for it.** A maintainer assigns it to you. Commenting alone
-   doesn't reserve an issue; being assigned does.
-3. **One assigned issue at a time per person, and at most 2 open pull
-   requests.** Finish or release one before you ask for the next.
-4. **Open a draft pull request within 48 hours** of being assigned, or the
-   issue goes back to the pool.
-5. **A pull request for an issue assigned to someone else is closed**, however
-   complete it is.
-6. **Big features need a design first.** Anything over about 400 changed
+1. **Pick an open issue.** Issues labelled `good first issue` are the place
+   to start.
+2. **Comment `/claim` on it.** A bot assigns you if a slot is free. Up to 3
+   people can claim an issue; a `feature` worth 10 points or more has 1 slot.
+   Being assigned is the claim: other comments don't reserve anything, and
+   commenting `/claim` again doesn't take a second slot. `/unclaim` gives
+   yours back.
+3. **Link a pull request within 24 hours** of claiming: open one (a draft is
+   fine) that says `Closes #N` or `Part of #N`. Otherwise the bot removes you
+   and the slot opens for someone else.
+4. **One claim without a pull request at a time, and at most 2 open pull
+   requests.** The bot refuses a new claim until you've linked a pull request
+   to your current one or released it.
+5. **Your pull request must link an issue you're assigned to.** The **Points**
+   check fails otherwise, and a pull request on an issue you haven't claimed
+   scores 0. (A bug you found yourself, or a docs fix with no issue, needs no
+   claim.)
+6. **When several people work on one issue**, maintainers merge the best pull
+   request and the others score 0, unless a maintainer gives partial credit.
+   Talk to each other on the issue.
+7. **Big features need a design first.** Anything over about 400 changed
    lines, and every `feature` issue worth 10 points or more, needs a design
    comment on the issue and the `design-approved` label before you write the
    code. Large pull requests without it are closed without review. Splitting a
@@ -130,6 +140,8 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
   say on points.
 
 The check is [`.github/workflows/points-check.yml`](.github/workflows/points-check.yml).
+Claims are handled by [`.github/workflows/claims.yml`](.github/workflows/claims.yml)
+(settings in [`.github/claims.json`](.github/claims.json)).
 The board is recomputed from GitHub by
 [`.github/workflows/leaderboard.yml`](.github/workflows/leaderboard.yml)
 (scoring in [`.github/scripts/leaderboard.mjs`](.github/scripts/leaderboard.mjs),

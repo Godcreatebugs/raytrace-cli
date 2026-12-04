@@ -10,7 +10,7 @@ Closes #<!-- issue number, or write "Part of #N" if it does only part of a featu
 Internship challenge: every PR must claim points, or it will be closed without review.
 Scoring: CONTRIBUTING.md#internship-challenge- · Wanted features: https://github.com/RayTrace-Inc/RayTrace/issues?q=is%3Aissue+is%3Aopen+label%3Awanted
 A maintainer confirms the final points with a points:N label before merging.
-You must be assigned to the issue. Reply to requested changes within 24 hours, or the PR is closed.
+Claim the issue first: comment /claim on it. Reply to requested changes within 24 hours, or the PR is closed.
 -->
 
 **Points claimed:** <!-- e.g. 5 -->
