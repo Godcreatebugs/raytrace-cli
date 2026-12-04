@@ -489,13 +489,11 @@ export function detectBuildInstallClaims(trace) {
     const priorCalls = annotatedCalls.filter((entry) => entry.order <= msgOrder);
 
     for (const claim of claims) {
-      const matching = [];
-      for (const entry of priorCalls) {
-        const action = entry.actions.find((a) => a.kind === claim.kind);
-        if (action) matching.push({ call: entry.call, action });
-      }
+      const candidates = priorCalls.flatMap(({ call, actions }) => actions
+        .filter((action) => action.kind === claim.kind)
+        .map((action) => ({ call, action })));
 
-      if (!matching.length) {
+      if (!candidates.length) {
         flags.push({
           kind: claim.kind,
           reason: 'no_matching_run',
@@ -510,6 +508,26 @@ export function detectBuildInstallClaims(trace) {
           exchange_id: message.exchange_id,
           output_index: message.output_index,
           evidence: { matched_calls: [] },
+        });
+        continue;
+      }
+
+      const matching = claim.package_name
+        ? candidates.filter(({ action }) => action.packages.includes(claim.package_name))
+        : candidates;
+      if (!matching.length) {
+        // A manifest install can include the package without naming it in argv.
+        if (candidates.some(({ action }) => action.isBulk)) continue;
+        flags.push({
+          kind: claim.kind,
+          reason: 'package_not_installed',
+          label: 'Claimed, but…',
+          summary: `Claimed "${claim.package_name}" was installed, but observed install commands did not include it.`,
+          claim: claim.text,
+          package_name: claim.package_name,
+          exchange_id: message.exchange_id,
+          output_index: message.output_index,
+          evidence: { matched_calls: candidates.map(({ call, action }) => summarizeEvidenceCall(call, action.command)) },
         });
         continue;
       }
@@ -556,26 +574,6 @@ export function detectBuildInstallClaims(trace) {
         continue;
       }
 
-      if (claim.kind === 'install' && claim.package_name) {
-        const covered = matching.some(({ call, action }) => {
-          if (isCallNotExecuted(call, inSandbox) || isCallFailed(call)) return false;
-          if (action.isBulk) return true;
-          return action.packages.includes(claim.package_name);
-        });
-        if (!covered) {
-          flags.push({
-            kind: 'install',
-            reason: 'package_not_installed',
-            label: 'Claimed, but…',
-            summary: `Claimed "${claim.package_name}" was installed, but observed install commands did not include it.`,
-            claim: claim.text,
-            package_name: claim.package_name,
-            exchange_id: message.exchange_id,
-            output_index: message.output_index,
-            evidence: { matched_calls: evidenceCalls },
-          });
-        }
-      }
     }
   }
 

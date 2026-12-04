@@ -63,3 +63,14 @@ for (const args of [['share', '--list'], ['share', 'list'], ['share', '--revoke'
     assert.doesNotMatch(result.stderr, /Usage:/);
   });
 }
+
+test('key local refuses URLs the proxy would refuse, and keeps query values as typed', t => {
+  for (const url of ['http://user:secret@127.0.0.1:11434/v1', 'http://127.0.0.1:11434/v1#frag']) {
+    const result = run(t, ['key', 'local', '--url', url, '--model', 'qwen2.5:7b']);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /credentials or a fragment; use --api-key/);
+  }
+  const saved = run(t, ['key', 'local', '--url', 'http://127.0.0.1:11434/v1/?path=/', '--model', 'qwen2.5:7b']);
+  assert.equal(saved.status, 0, saved.stdout + saved.stderr);
+  assert.match(saved.stdout, /@ http:\/\/127\.0\.0\.1:11434\/v1\?path=\/\)/);
+});

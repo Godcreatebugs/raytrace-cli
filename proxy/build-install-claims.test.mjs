@@ -219,6 +219,45 @@ test('does not flag when the claimed package was installed with version or flags
   assert.deepEqual(detectBuildInstallClaims(trace), []);
 });
 
+test('uses the latest attempt for the named package', () => {
+  const install = (id, exchange, packageName, exitCode) => ({
+    call_id: id,
+    exchange_id: exchange,
+    verified: true,
+    exit_code: exitCode,
+    argv: ['npm', 'install', packageName],
+  });
+  const trace = makeTrace({
+    requests: [{ id: 'ex-1' }, { id: 'ex-2' }, { id: 'ex-3' }],
+    events: [modelAnswerEvent('I installed chalk.', 'ex-3')],
+    callVerifications: [
+      install('chalk-call', 'ex-1', 'chalk', 0),
+      install('lodash-call', 'ex-2', 'lodash', 1),
+    ],
+  });
+  assert.deepEqual(detectBuildInstallClaims(trace), []);
+
+  trace.callVerifications.splice(1, 0, install('chalk-retry', 'ex-2', 'chalk', 1));
+  const flags = detectBuildInstallClaims(trace);
+  assert.equal(flags.length, 1);
+  assert.equal(flags[0].reason, 'failed_run');
+  assert.deepEqual(flags[0].evidence.matched_calls.map((call) => call.call_id), ['chalk-call', 'chalk-retry']);
+});
+
+test('does not infer a named package failure from a bulk install', () => {
+  const trace = makeTrace({
+    events: [modelAnswerEvent('I installed chalk.')],
+    callVerifications: [{
+      call_id: 'bulk-install',
+      exchange_id: 'ex-1',
+      verified: true,
+      exit_code: 1,
+      argv: ['npm', 'ci'],
+    }],
+  });
+  assert.deepEqual(detectBuildInstallClaims(trace), []);
+});
+
 test('flags a failed dependency install and accepts successful bulk installs', () => {
   const failedTrace = makeTrace({
     events: [modelAnswerEvent('I installed the dependencies from requirements.txt.')],
