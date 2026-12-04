@@ -422,12 +422,12 @@ function writeOutputFile(output, content) {
 
 export async function exportCommand(traceId, { format = 'markdown', output = null, dataset = false, since = null, agent = null } = {}) {
   const dbPath = paths.database;
-  if (!existsSync(dbPath)) {
-    throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
-  }
 
   if (dataset) {
     parseSinceMs(since);
+    if (!existsSync(dbPath)) {
+      throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
+    }
     const store = openEvidenceStore(dbPath, { readOnly: true });
     let filteredTraces;
     try {
@@ -453,6 +453,10 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
   const cleanFormat = format?.toLowerCase() ?? 'markdown';
   if (!FORMATS.includes(cleanFormat)) {
     throw new Error(`Invalid format: ${format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
+  }
+
+  if (!existsSync(dbPath)) {
+    throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
   }
 
   const store = openEvidenceStore(dbPath, { readOnly: true });
