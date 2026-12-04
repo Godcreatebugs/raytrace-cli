@@ -32,6 +32,7 @@ import subprocess
 import threading
 import time
 
+import egress_policy
 import engine
 import network
 
@@ -39,6 +40,7 @@ DATABASE = '/var/lib/raytace/runtime.db'
 MAX_NAME = 253
 slots = threading.BoundedSemaphore(64)   # lookups in flight; past that a sandbox's packet is dropped and it asks again
 lock = threading.Lock()
+containers_lock = threading.Lock()
 containers = {'read': 0.0, 'by_ip': {}, 'moved': set()}
 facts, dirty = {}, set()
 pending = []   # lookups not yet written: each waits HOLD seconds for the engine to report who connected to ask it
@@ -106,6 +108,59 @@ def lookup(query, answer):
         return None
 
 
+def extract_query_question(query):
+    """Return `(name, qtype, question_end_offset)` from a DNS query, or None."""
+    try:
+        if len(query) < 12 or struct.unpack_from('>H', query, 4)[0] != 1:
+            return None
+        name, at = name_at(query, 12)
+        kind = struct.unpack_from('>H', query, at)[0]
+        q_end = at + 4
+        if len(query) < q_end:
+            return None
+        return name, kind, q_end
+    except (IndexError, struct.error, ValueError):
+        return None
+
+
+def refuse_dns_response(query, rcode=5):
+    """Build an RFC 1035 DNS error response (default RCODE=5 REFUSED) echoing the question."""
+    parsed = extract_query_question(query)
+    if not parsed:
+        return None
+    _, _, q_end = parsed
+    req_flags = struct.unpack_from('>H', query, 2)[0]
+    resp_flags = 0x8080 | (req_flags & 0x7900) | (rcode & 0x0F)
+    header = query[:2] + struct.pack('>HHHHH', resp_flags, 1, 0, 0, 0)
+    return header + query[12:q_end]
+
+
+def _container_record_of(ip):
+    """Return `(container_id, is_fork, sandbox_id)` for `ip` on the sandbox network, or None."""
+    with containers_lock:
+        now = time.monotonic()
+        if now - containers['read'] > 2:
+            try:
+                listed = json.loads(subprocess.check_output(
+                    ['docker', 'network', 'inspect', 'raytace-egress', '--format', '{{json .Containers}}'], timeout=5)) or {}
+                found = {str(joined.get('IPv4Address', '')).partition('/')[0]: container for container, joined in listed.items()}
+            except (subprocess.SubprocessError, OSError, ValueError):
+                found = {}   # nobody is named when Docker cannot say: a lookup unfiled, never misfiled
+            # An address that changed hands: what its last holder looked up is not the new one's.
+            before = containers['by_ip']
+            containers['moved'].update(address for address in before.keys() | found.keys() if before.get(address) != found.get(address))
+            containers['read'] = now
+            containers['by_ip'] = found
+        container = containers['by_ip'].get(ip)
+    if not container:
+        return None
+    try:
+        record_data = json.loads((engine.CONTAINERS / (container + '.json')).read_text())
+    except (OSError, ValueError):
+        return None
+    return container, bool(record_data.get('fork_of')), record_data.get('id')
+
+
 def container_of(ip):
     """The sandbox container that holds an address of the sandbox network now,
     as (container id, whether it is a fork), or None. Docker is asked, not a
@@ -114,29 +169,30 @@ def container_of(ip):
     did not make it, which may be another organization's. What Docker said is
     kept for two seconds; a container without a record of projects.py's (a
     throwaway job) is no sandbox."""
-    now = time.monotonic()
-    if now - containers['read'] > 2:
-        try:
-            listed = json.loads(subprocess.check_output(
-                ['docker', 'network', 'inspect', 'raytace-egress', '--format', '{{json .Containers}}'], timeout=5)) or {}
-            found = {str(joined.get('IPv4Address', '')).partition('/')[0]: container for container, joined in listed.items()}
-        except (subprocess.SubprocessError, OSError, ValueError):
-            found = {}   # nobody is named when Docker cannot say: a lookup unfiled, never misfiled
-        # An address that changed hands: what its last holder looked up is not the new one's.
-        before = containers['by_ip']
-        containers['moved'].update(address for address in before.keys() | found.keys() if before.get(address) != found.get(address))
-        containers.update(read=now, by_ip=found)
-    container = containers['by_ip'].get(ip)
-    if not container:
-        return None
-    try:
-        record = json.loads((engine.CONTAINERS / (container + '.json')).read_text())
-    except (OSError, ValueError):
-        return None
-    return container, bool(record.get('fork_of'))
+    info = _container_record_of(ip)
+    return (info[0], info[1]) if info else None
 
 
-def record(db, client, query, answer, asked_ns=None):
+def sandbox_policy_for(ip):
+    """Return `(sandbox_id, EgressPolicy)` for the sandbox at `ip`, or `(None, None)`."""
+    info = _container_record_of(ip)
+    if not info or not info[2]:
+        return None, None
+    return info[2], network.load_sandbox_policy(info[2])
+
+
+def _decision_payload(policy, decision):
+    return {
+        'mode': policy.mode,
+        'action': decision.action,
+        'would_block': decision.would_block,
+        'audit_only': decision.audit_only,
+        'matched_rule': decision.matched_rule,
+        'reason': decision.reason,
+    }
+
+
+def record(db, client, query, answer, asked_ns=None, policy_decision=None, blocked_by_policy=False, container_override=None):
     """`asked_ns`: when the query arrived, before it went upstream: the time its
     asker's connection is compared with (asker())."""
     found = lookup(query, answer)
@@ -144,11 +200,13 @@ def record(db, client, query, answer, asked_ns=None):
         return
     name, kind, code, addresses = found
     now = time.time_ns()
+    container = container_override if container_override is not None else container_of(client)
     with lock:
-        container = container_of(client)
-        if containers['moved']:
-            db.executemany('DELETE FROM dns_cache WHERE client = ?', [(address,) for address in containers['moved']])
+        with containers_lock:
+            moved_clients = list(containers['moved'])
             containers['moved'].clear()
+        if moved_clients:
+            db.executemany('DELETE FROM dns_cache WHERE client = ?', [(address,) for address in moved_clients])
             db.commit()
         if addresses:
             db.executemany('INSERT OR REPLACE INTO dns_cache (client, ip, name, seen_ns) VALUES (?,?,?,?)',
@@ -157,7 +215,81 @@ def record(db, client, query, answer, asked_ns=None):
         if not container:
             return
         if len(pending) < 20_000:
-            pending.append({'container': container, 'name': name, 'kind': kind, 'code': code, 'addresses': addresses, 'at_ns': asked_ns or now})
+            pending.append({
+                'container': container,
+                'name': name,
+                'kind': kind,
+                'code': code,
+                'addresses': addresses,
+                'at_ns': asked_ns or now,
+                'policy': policy_decision,
+                'blocked_by_policy': bool(blocked_by_policy),
+            })
+
+
+def handle_dns_query(
+    db,
+    client_ip,
+    query,
+    upstream_forward,
+    *,
+    asked_ns=None,
+    policy_override=None,
+    sandbox_id_override=None,
+    container_override=None,
+    ip_allow_hook=None,
+):
+    """Evaluate egress policy for a DNS query, forward or refuse, and record facts."""
+    asked = asked_ns or time.time_ns()
+    question = extract_query_question(query)
+    name = question[0] if question else None
+    if policy_override is not None:
+        sid, policy = sandbox_id_override, policy_override
+    else:
+        sid, policy = sandbox_policy_for(client_ip)
+
+    def safe_record(packet, blocked):
+        try:
+            record(
+                db,
+                client_ip,
+                query,
+                packet,
+                asked_ns=asked,
+                policy_decision=policy_info,
+                blocked_by_policy=blocked,
+                container_override=container_override,
+            )
+        except Exception as error:   # writing a lookup down never costs the sandbox its answer
+            print(f'RayTrace resolver: {type(error).__name__}: {error}', flush=True)
+
+    if policy is not None and name:
+        decision = policy.evaluate_dns(name)
+        policy_info = _decision_payload(policy, decision)
+        if not decision.allowed:
+            refused = refuse_dns_response(query, rcode=5)
+            if refused is not None:
+                safe_record(refused, True)
+            return refused
+    else:
+        decision = None
+        policy_info = None
+
+    answer = upstream_forward(query)
+    if answer is None:
+        return None
+
+    if policy is not None and decision is not None and policy.mode == 'enforce' and not decision.would_block and sid:
+        found = lookup(query, answer)
+        if found and found[3]:
+            hook = ip_allow_hook or network.allow_resolved_ips
+            try:
+                hook(sid, policy, found[0], found[3])
+            except (OSError, subprocess.SubprocessError) as err:
+                print(f'RayTrace resolver: failed to open firewall for {found[0]} ({err})', flush=True)
+
+    safe_record(answer, False)
+    return answer
 
 
 def asker(db, container, at_ns):
@@ -214,7 +346,60 @@ def settle(lookup, candidates):
         fact['failed'] = {2: 'SERVFAIL', 3: 'NXDOMAIN', 5: 'REFUSED'}.get(code, str(code))
     elif kind in (1, 28):
         fact.pop('failed', None)
+    policy_info = lookup.get('policy')
+    if policy_info is not None:
+        fact['policy'] = policy_info
     dirty.add(fact_id)
+
+    # Blocked DNS lookups never produce a socket connect() syscall for engine.py,
+    # so record a network fact directly alongside the triggering process/call_id.
+    if lookup.get('blocked_by_policy') and policy_info is not None:
+        net_fact_id = hashlib.sha256('\0'.join((container[0], 'network', 'dns-blocked', name, *([step] if step else []))).encode()).hexdigest()[:32]
+        net_fact = facts.get(net_fact_id)
+        if net_fact is None:
+            net_fact = facts[net_fact_id] = {
+                'fact_id': net_fact_id,
+                'container_id': container[0],
+                'kind': 'network',
+                'ip': '',
+                'port': 53,
+                'host': name,
+                'addresses': [],
+                'effect': 'connect',
+                'outcomes': {'refused_by_policy': 0},
+                'count': 0,
+                'first_ns': str(now),
+                'pid': None,
+                'call_id': None,
+                'policy': policy_info,
+                'basis': {
+                    'syscall': 'dns_lookup',
+                    'note': 'DNS lookup refused by egress policy before any connection was made',
+                },
+            }
+            if who:
+                net_fact.update(
+                    pid=who['pid'],
+                    process_start_ns=who['process_start_ns'],
+                    process=who['process'],
+                    command=who['command'],
+                    call_id=who['call_id'],
+                    certainty='likely',
+                )
+            if container[1]:
+                net_fact['fork'] = True
+        if not who and len(candidates) > 1:
+            seen = list(net_fact['basis'].get('candidates', []))
+            for other in candidates:
+                entry = {'pid': other['pid'], 'process': other['process'], 'call_id': other['call_id']}
+                if entry not in seen:
+                    seen.insert(0, entry)
+            net_fact['basis']['candidates'] = seen[:5]
+        net_fact['count'] += 1
+        net_fact['last_ns'] = str(now)
+        net_fact['policy'] = policy_info
+        net_fact['outcomes']['refused_by_policy'] = net_fact['outcomes'].get('refused_by_policy', 0) + 1
+        dirty.add(net_fact_id)
 
 
 def flush(database):
@@ -237,7 +422,7 @@ def flush(database):
         with lock:
             for lookup, candidates in zip(ready, named):
                 settle(lookup, candidates)
-            rows = [(fact_id, facts[fact_id]['container_id'], 'dns', facts[fact_id]['last_ns'], int(time.time() * 1000), json.dumps(facts[fact_id]))
+            rows = [(fact_id, facts[fact_id]['container_id'], facts[fact_id]['kind'], facts[fact_id]['last_ns'], int(time.time() * 1000), json.dumps(facts[fact_id]))
                     for fact_id in dirty]
             dirty.clear()
             if len(facts) > 20_000:
@@ -276,12 +461,16 @@ def serve(listen, upstream, database):
             try:
                 query, reply_on = self.request
                 asked_ns = time.time_ns()
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
-                    out.settimeout(5)
-                    out.sendto(query, (upstream, 53))
-                    answer = out.recv(65535)
-                note(self.client_address[0], query, answer, asked_ns)
-                reply_on.sendto(answer, self.client_address)
+
+                def forward(packet):
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+                        out.settimeout(5)
+                        out.sendto(packet, (upstream, 53))
+                        return out.recv(65535)
+
+                answer = handle_dns_query(db(), self.client_address[0], query, forward, asked_ns=asked_ns)
+                if answer is not None:
+                    reply_on.sendto(answer, self.client_address)
             except OSError:
                 pass   # no answer: the sandbox asks again
             finally:
@@ -292,26 +481,38 @@ def serve(listen, upstream, database):
             head = connection.recv(2, socket.MSG_WAITALL)
             if len(head) < 2:
                 return None
-            body = connection.recv(struct.unpack('>H', head)[0], socket.MSG_WAITALL)
-            return body if len(body) == struct.unpack('>H', head)[0] else None
+            length = struct.unpack('>H', head)[0]
+            body = connection.recv(length, socket.MSG_WAITALL)
+            return body if len(body) == length else None
 
         def handle(self):
             if not slots.acquire(blocking=False):
                 return
+            out = None
             try:
                 self.request.settimeout(5)
-                with socket.create_connection((upstream, 53), timeout=5) as out:
-                    while (query := self.read(self.request)) is not None:
-                        asked_ns = time.time_ns()
-                        out.sendall(struct.pack('>H', len(query)) + query)
-                        answer = self.read(out)
-                        if answer is None:
-                            break
-                        note(self.client_address[0], query, answer, asked_ns)
-                        self.request.sendall(struct.pack('>H', len(answer)) + answer)
+
+                def forward(packet):
+                    nonlocal out
+                    if out is None:
+                        out = socket.create_connection((upstream, 53), timeout=5)
+                    out.sendall(struct.pack('>H', len(packet)) + packet)
+                    return self.read(out)
+
+                while (query := self.read(self.request)) is not None:
+                    asked_ns = time.time_ns()
+                    answer = handle_dns_query(db(), self.client_address[0], query, forward, asked_ns=asked_ns)
+                    if answer is None:
+                        break
+                    self.request.sendall(struct.pack('>H', len(answer)) + answer)
             except OSError:
                 pass
             finally:
+                if out is not None:
+                    try:
+                        out.close()
+                    except OSError:
+                        pass
                 slots.release()
 
     socketserver.ThreadingUDPServer.allow_reuse_address = socketserver.ThreadingTCPServer.allow_reuse_address = True
