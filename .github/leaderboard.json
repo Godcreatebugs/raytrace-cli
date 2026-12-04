@@ -6,7 +6,7 @@
   "excluded": ["Godcreatebugs", "revanthchristober"],
   "points": {
     "default": 1,
-    "bugFix": 2,
+    "bugFix": 1,
     "bugReport": 1
   }
 }

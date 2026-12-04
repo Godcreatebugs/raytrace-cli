@@ -20,8 +20,8 @@ Questions or want to pick up more issues? Join us on Discord: https://discord.gg
 ## Set up
 
 ```sh
-git clone https://github.com/Godcreatebugs/raytrace-cli.git
-cd raytrace-cli
+git clone https://github.com/RayTrace-Inc/RayTrace.git
+cd RayTrace
 npm install
 npm run build                     # dashboard -> dist/dashboard
 npm run typecheck
@@ -32,7 +32,7 @@ node bin/raytrace.mjs <command>   # run the CLI from this folder
 To use your checkout as the MCP server in Claude Code:
 
 ```sh
-claude mcp add --scope user raytrace -- node /path/to/raytrace-cli/bin/raytrace.mjs mcp
+claude mcp add --scope user raytrace -- node /path/to/RayTrace/bin/raytrace.mjs mcp
 ```
 
 To try it without touching your real setup, give it its own home and port:
@@ -74,35 +74,60 @@ Merged contributions earn points on a public
 get the chance to join the RayTrace team as remote, paid interns. The full
 announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discussions/186).
 
+### Claiming work
+
+1. **Pick an open issue that nobody has been assigned.** Issues labelled
+   `good first issue` are the place to start.
+2. **Comment to ask for it.** A maintainer assigns it to you. Commenting alone
+   doesn't reserve an issue; being assigned does.
+3. **One assigned issue at a time per person, and at most 2 open pull
+   requests.** Finish or release one before you ask for the next.
+4. **Open a draft pull request within 48 hours** of being assigned, or the
+   issue goes back to the pool.
+5. **A pull request for an issue assigned to someone else is closed**, however
+   complete it is.
+6. **Big features need a design first.** Anything over about 400 changed
+   lines, and every `feature` issue worth 10 points or more, needs a design
+   comment on the issue and the `design-approved` label before you write the
+   code. Large pull requests without it are closed without review. Splitting a
+   feature? Say which part you're taking (`Part of #N`).
+
+### Points
+
 > [!IMPORTANT]
-> **Every pull request must state the points it claims.** Fill in the
-> **Points** section of the pull request template: how many points, and why
-> (which wanted issue it closes or is part of, or the bug it fixes). **Pull
-> requests that don't claim points will be closed without review.**
+> **Every pull request must state the points it claims** in the **Points**
+> section of the pull request template, and why. **Pull requests that don't
+> claim points are closed without review.**
 >
-> The number you claim is a request, not a promise. A maintainer confirms
-> every pull request's points with a `points:N` label before it merges, and
-> may give fewer, including `points:0`.
->
-> The **Points** check on every pull request enforces this. It fails until
-> the description claims points, and then until a maintainer adds the
-> `points:N` label.
+> The number you claim is a request, not a promise. A maintainer confirms it
+> with a `points:N` label before merging, and may accept it, lower it, or
+> reject it (`points:0`). The **Points** check fails until the description
+> claims points and a maintainer has added the label.
 
 | Contribution | Points |
 |---|---|
-| A PR that closes a [`wanted`](https://github.com/RayTrace-Inc/RayTrace/issues?q=is%3Aissue+is%3Aopen+label%3Awanted) issue | that issue's `points:N` label (3, 5 or 10) |
-| Part of a wanted feature (`Part of #N` in the PR) | up to the feature's points, set by a maintainer with a `points:N` label on the PR |
-| A PR that closes a `bug` issue | 2 |
+| A `feature` issue | that issue's `points:N` label (3, 5, 10 or 15) |
+| Part of a feature (`Part of #N` in the PR) | up to the feature's points, set by a maintainer |
+| A bug **you found and fixed** that wasn't already reported | 2 |
+| A fix for a bug that is **already reported** in an issue | 1 |
 | A bug report a maintainer labels `bug:confirmed` | 1 |
-| Any other merged PR | 1 |
+| Docs, tests, cleanup and any other merged PR | 1 |
 
-- A `points:N` label on a PR always wins. Maintainers use it for partial
-  credit, and `points:0` for PRs that don't add real value.
-- Link the issue: `Closes #N` gets the feature's points automatically.
-- Comment on a wanted issue before you start, so two people don't build the
-  same thing.
-- PRs merged from December 3, 2026 count. Maintainers' PRs, bots and PRs
-  that are not merged don't.
+- **−1 if a maintainer has to finish it.** When a maintainer has to make
+  changes on top of your pull request before it can merge, it earns 1 point
+  less.
+- **Requested changes have 24 hours.** When a maintainer requests changes,
+  push an update or reply within 24 hours, or the pull request is closed. You
+  can reopen it once it's ready, if the issue is still assigned to you.
+- **Quality over quantity.** Pull requests need tests and passing CI. Tiny
+  pull requests split up to collect points, or generated changes nobody
+  tested, get `points:0`. AI tools are fine; you are responsible for
+  understanding and testing what you submit.
+- A `points:N` label on a pull request always wins. Link the issue with
+  `Closes #N` or `Part of #N`.
+- Pull requests merged from December 3, 2026 count. Maintainers' pull
+  requests, bots and unmerged pull requests don't. Maintainers have the final
+  say on points.
 
 The check is [`.github/workflows/points-check.yml`](.github/workflows/points-check.yml).
 The board is recomputed from GitHub by
@@ -127,9 +152,9 @@ want isn't open yet, open one first and say you'd like to take it.
 - **Docs.** A short demo GIF for the README, and anything in `docs/` that is
   unclear after you try the product yourself.
 
-Look at [Issues](https://github.com/Godcreatebugs/raytrace-cli/issues) for
-`good first issue` and `help wanted`. If you want to do something that isn't
-listed, open an issue before a large pull request.
+Look at [Issues](https://github.com/RayTrace-Inc/RayTrace/issues) for
+`good first issue`, `bug`, `feature` and `nice to have`. If you want to do
+something that isn't listed, open an issue before a large pull request.
 
 ## Pull requests
 
@@ -146,6 +171,7 @@ listed, open an issue before a large pull request.
 6. Fill in the template's **Points** section with the points you claim and
    why. A pull request without it will be closed (see
    [Internship challenge](#internship-challenge-)).
+7. Reply to review comments within 24 hours, or the pull request is closed.
 
 ## Reporting bugs and proposing features
 

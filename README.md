@@ -27,7 +27,7 @@ English | [中文](README.zh-CN.md)
   <a href="docs/mcp.md">MCP</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="https://discord.gg/k7VWV5Gac9">Discord</a> ·
-  <a href="https://github.com/Godcreatebugs/raytrace-cli/issues">Report an issue</a>
+  <a href="https://github.com/RayTrace-Inc/RayTrace/issues">Report an issue</a>
 </p>
 
 <p align="center">
