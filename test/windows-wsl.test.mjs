@@ -8,6 +8,7 @@ const list = (text) => () => ({ status: 0, stdout: Buffer.from(text, 'utf16le') 
 
 test('WSL diagnostics decode Windows output and ignore Docker Desktop internal distributions', () => {
   assert.equal(decodeWsl(Buffer.from('Ubuntu\r\n', 'utf16le')), 'Ubuntu\r\n');
+  assert.equal(decodeWsl(Buffer.from('Übuntu\r\n', 'utf16le')), 'Übuntu\r\n');
   assert.deepEqual(parseWslDistributions(Buffer.from('  NAME              STATE           VERSION\r\n* docker-desktop    Running         2\r\n  Ubuntu 24.04      Stopped         2\r\n  Legacy            Stopped         1\r\n', 'utf16le')),
     [{ name: 'Ubuntu 24.04', version: 2 }, { name: 'Legacy', version: 1 }]);
   assert.match(windowsWslAdvice(list('  NAME             STATE       VERSION\r\n* docker-desktop   Running     2\r\n')).fix, /install -d Ubuntu/);

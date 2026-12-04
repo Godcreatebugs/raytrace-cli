@@ -7,7 +7,7 @@ export function decodeWsl(buffer) {
   if (!buffer) return '';
   if (typeof buffer === 'string') return buffer.replace(/\0/g, '').replace(/^\uFEFF/, '');
   const bytes = Buffer.from(buffer);
-  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe || bytes.length > 1 && bytes[1] === 0;
+  const utf16 = (bytes[0] === 0xff && bytes[1] === 0xfe) || bytes.includes(0);
   return bytes.toString(utf16 ? 'utf16le' : 'utf8').replace(/\0/g, '').replace(/^\uFEFF/, '');
 }
 
