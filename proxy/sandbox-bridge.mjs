@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 const MAX_BODY = 4_500_000;
 
-export function startSandboxBridge({ dataDir, port, ingest }) {
+export function startSandboxBridge({ dataDir, port, ingest, maxBody = MAX_BODY }) {
   async function sandboxFor(token) {
     if (typeof token !== 'string' || token.length < 40) return null;
     try {
@@ -28,16 +28,25 @@ export function startSandboxBridge({ dataDir, port, ingest }) {
 
   const server = createServer(async (req, res) => {
     const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-    if (req.method === 'GET' && req.url === '/raytace/identity') {
+    const pathname = (req.url || '').split('?')[0];
+    if (req.method === 'GET' && pathname === '/raytace/identity') {
       return json(200, { service: 'raytrace-bridge', version: 1 });
     }
-    if (req.method !== 'POST' || req.url !== '/raytace/ingest/claude-code') return json(404, { error: 'Unknown endpoint.' });
+    if (req.method !== 'POST' || pathname !== '/raytace/ingest/claude-code') return json(404, { error: 'Unknown endpoint.' });
     const sandbox = await sandboxFor(req.headers['x-raytace-sandbox-token']);
     if (!sandbox) return json(403, { error: 'Unknown sandbox token.' });
     const chunks = []; let size = 0;
-    for await (const part of req) { size += part.length; if (size > MAX_BODY) return json(413, { error: 'Request too large.' }); chunks.push(part); }
+    for await (const part of req) {
+      size += part.length;
+      if (size > maxBody) {
+        res.once('finish', () => req.destroy());
+        return json(413, { error: 'Request too large.' });
+      }
+      chunks.push(part);
+    }
     let note;
     try { note = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return json(400, { error: 'Invalid JSON.' }); }
+    if (!note || typeof note !== 'object' || Array.isArray(note)) return json(400, { error: 'Expected JSON object.' });
     try {
       const { status, body } = await ingest(sandbox, note);
       json(status, body);
