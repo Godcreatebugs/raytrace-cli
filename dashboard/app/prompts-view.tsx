@@ -54,24 +54,25 @@ export function PromptsView({ traces, loaded = true, box = '', onBox, selectedId
 
     {!loaded && <LoadingState label="Loading recorded prompts…" />}
 
-    
+    {loaded && !shown.length && (
+      <>
+        <p className="rt-empty">
+          {box
+            ? 'No prompts from this sandbox yet. Ask Claude Code something in it and it will appear here.'
+            : 'No prompts captured yet. Send a request through the proxy and it will appear here.'}
+        </p>
         {box && (
           <p className="rt-muted">
             Using Codex in a local sandbox? Its prompts do not appear here yet.
             Commands, file changes and network connections are still recorded.
             See{' '}
-            <a
-              href="https://github.com/RayTrace-Inc/RayTrace/issues/40"
-              target="_blank"
-              rel="noreferrer"
-            >
+            <a href="https://github.com/RayTrace-Inc/RayTrace/issues/40" target="_blank" rel="noreferrer">
               issue #40
             </a>.
           </p>
         )}
       </>
     )}
-
     <ol className="rt-prompts">
       {shown.map((trace) => {
         const open = trace.id === selectedId;
