@@ -31,3 +31,25 @@ test('search reports the actual histogram interval for single and sparse buckets
     }
   }
 });
+
+test('histogram interval stays consistent across pagination offsets and relevance-sorted text queries', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(readFileSync(new URL('./schema/search.sql', import.meta.url), 'utf8'));
+  const insert = db.prepare(`INSERT INTO search_events
+    (id, kind, ts_ms, outcome, outcome_reported, outcome_observed, prompt_text, indexed_at_ms)
+    VALUES (?, 'call', ?, 'ok', 'ok', 'ok', ?, 0)`);
+  const day = 86_400_000;
+  const now = 200 * day;
+  // High-BM25-score recent row vs older 30-day-old row containing more matches vs filler recent row
+  insert.run('recent-high', now - 1000, 'timeout timeout timeout error');
+  insert.run('mid-1', now - 2000, 'timeout error');
+  insert.run('oldest-low', now - 30 * day, 'timeout');
+
+  const page1 = runSearch(db, { q: 'timeout', toMs: now, limit: 2, offset: 0 });
+  const page2 = runSearch(db, { q: 'timeout', toMs: now, limit: 1, offset: 2 });
+  const pastEnd = runSearch(db, { q: 'timeout', toMs: now, limit: 2, offset: 100 });
+  assert.equal(page1.histogramBucketMs, day, 'uses oldest matched event (30d ago), not page-1 last hit');
+  assert.equal(page2.histogramBucketMs, page1.histogramBucketMs);
+  assert.equal(pastEnd.histogramBucketMs, page1.histogramBucketMs);
+});
