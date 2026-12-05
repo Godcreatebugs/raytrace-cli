@@ -112,6 +112,12 @@ export function summarize(trace) {
 /** The comment's Markdown, secrets already removed. `link`: {url, expires} or null. */
 export function formatReport(trace, { link = null, linkNote = null } = {}) {
   const { commands, failed, files, fileViolations, policyWarnings, policyDenies, cost } = summarize(trace);
+  let secretCount = 0;
+  const redact = (value) => {
+    const res = redactSecrets(value);
+    secretCount += res.count;
+    return res.text;
+  };
   const lines = [MARKER, '### RayTrace run report', ''];
   lines.push(`**Status:** ${trace.status ?? 'unknown'} · **Model:** ${trace.model ?? 'unknown'} · **Cost:** ${cost != null ? `$${cost.toFixed(4)}` : 'unknown'}`);
   lines.push(`**Commands:** ${commands.length} · **Failed:** ${failed} · **Files changed:** ${files.length}`);
@@ -120,7 +126,7 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     lines.push('| Exit | Command |', '| --- | --- |');
     // Failures first: they are what a reviewer needs.
     const ordered = [...commands.filter((c) => c.failed), ...commands.filter((c) => !c.failed)];
-    for (const c of ordered.slice(0, MAX_COMMANDS)) lines.push(`| ${c.label} | ${cell(oneLine(c.text, COMMAND_CHARS))} |`);
+    for (const c of ordered.slice(0, MAX_COMMANDS)) lines.push(`| ${c.label} | ${cell(oneLine(redact(c.text), COMMAND_CHARS))} |`);
     if (commands.length > MAX_COMMANDS) lines.push('', `…and ${commands.length - MAX_COMMANDS} more commands.`);
     lines.push('');
   } else lines.push('No commands were run.', '');
@@ -128,7 +134,7 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     lines.push(`<details><summary>Files changed (${files.length})</summary>`, '');
     for (const f of files.slice(0, MAX_FILES)) {
       const size = f.added != null || f.removed != null ? ` +${f.added ?? 0} −${f.removed ?? 0}` : '';
-      lines.push(`- ${cell(oneLine(f.path, 200))}${f.status ? ` ${f.status}` : ''}${size}`);
+      lines.push(`- ${cell(oneLine(redact(f.path), 200))}${f.status ? ` ${f.status}` : ''}${size}`);
     }
     if (files.length > MAX_FILES) lines.push(`- …and ${files.length - MAX_FILES} more`);
     lines.push('', '</details>', '');
@@ -141,9 +147,9 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     lines.push(`**File policy:** ${counts}`, '');
     lines.push(`<details><summary>File access violations (${fileViolations.length})</summary>`, '');
     for (const violation of fileViolations.slice(0, MAX_VIOLATIONS)) {
-      const rule = violation.rule ? ` — matched ${cell(oneLine(violation.rule, 120))}` : '';
+      const rule = violation.rule ? ` — matched ${cell(oneLine(redact(violation.rule), 120))}` : '';
       const operation = violation.operation ? ` (${oneLine(violation.operation, 20)})` : '';
-      lines.push(`- ${violation.action === 'deny' ? '⛔' : '⚠'} ${violation.action} ${cell(oneLine(violation.path, 200))}${operation}${rule}`);
+      lines.push(`- ${violation.action === 'deny' ? '⛔' : '⚠'} ${violation.action} ${cell(oneLine(redact(violation.path), 200))}${operation}${rule}`);
     }
     if (fileViolations.length > MAX_VIOLATIONS) lines.push(`- …and ${fileViolations.length - MAX_VIOLATIONS} more`);
     lines.push('', '</details>', '');
@@ -151,10 +157,10 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
   if (link) {
     const expires = link.expires ? ` (the link expires ${new Date(link.expires * 1000).toISOString().replace('T', ' ').slice(0, 16)} UTC)` : '';
     lines.push(`[Open this run in RayTrace](${link.url})${expires}`, '');
-  } else if (linkNote) lines.push(`_${linkNote}_`, '');
+  } else if (linkNote) lines.push(`_${redact(linkNote)}_`, '');
   lines.push(`<sub>Trace \`${oneLine(trace.id, 80).replace(/`/g, '')}\` · recorded by RayTrace: commands as the agent ran them, exit codes as the sandbox saw them.</sub>`);
-  const { text, count } = redactSecrets(lines.join('\n'));
-  return count ? `${text}\n\n_${count} value${count === 1 ? '' : 's'} that looked like secrets ${count === 1 ? 'was' : 'were'} hidden._` : text;
+  const text = lines.join('\n');
+  return secretCount ? `${text}\n\n_${secretCount} value${secretCount === 1 ? '' : 's'} that looked like secrets ${secretCount === 1 ? 'was' : 'were'} hidden._` : text;
 }
 
 async function localTrace(traceId) {

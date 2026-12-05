@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { redactSecrets } from '../src/report.mjs';
+import { formatReport, redactSecrets } from '../src/report.mjs';
 
 // Fake values in the same shape as real ones, built from parts so this file
 // holds nothing a secret scanner would flag.
@@ -59,4 +59,25 @@ test('ordinary commands stay exactly as they were', () => {
     assert.equal(text, command);
     assert.equal(count, 0, command);
   }
+});
+
+test('formatReport redacts secrets before wrapping in <code> tags and ignores short non-secrets', () => {
+  const withSecret = formatReport({
+    id: 'tr_1',
+    status: 'complete',
+    model: 'claude-sonnet-4',
+    callVerifications: [{ kind: 'command', proposed: 'curl --token mysecret123', exit_code: 0, verified: true }],
+  });
+  assert.match(withSecret, /<code>curl --token \[REDACTED\]<\/code>/);
+  assert.match(withSecret, /1 value that looked like secrets was hidden\./);
+
+  const withShortValue = formatReport({
+    id: 'tr_2',
+    status: 'complete',
+    model: 'claude-sonnet-4',
+    callVerifications: [{ kind: 'command', proposed: 'export API_KEY=abc', exit_code: 0, verified: true }],
+  });
+  assert.match(withShortValue, /<code>export API_KEY=abc<\/code>/);
+  assert.doesNotMatch(withShortValue, /\[REDACTED\]/);
+  assert.doesNotMatch(withShortValue, /hidden\./);
 });
