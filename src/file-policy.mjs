@@ -575,14 +575,14 @@ function ruleMatches(rule, { target, relPath, insideWorkspace, homeDir, caseInse
   if (isAbsoluteLike(expanded)) {
     return matchGlob(posix.normalize(pattern), toPosix(target), options);
   }
-  if (!insideWorkspace || !relPath) return false;
   const normalized = posix.normalize(pattern);
   if (normalized === '**' || normalized.startsWith('**/')) {
-    if (matchGlob(normalized, relPath, options)) return true;
+    if (insideWorkspace && relPath && matchGlob(normalized, relPath, options)) return true;
     // `**/.env*` is a project-wide rule, but it should also catch the same
     // name outside the workspace (a home-directory .env, for example).
     return matchGlob(normalized, toPosix(target).replace(/^\/+/, ''), options);
   }
+  if (!insideWorkspace || !relPath) return false;
   return matchGlob(normalized, relPath, options);
 }
 
