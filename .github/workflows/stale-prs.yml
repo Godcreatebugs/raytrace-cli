@@ -1,0 +1,41 @@
+# Auto-closes future contributor pull requests that stay open past 24 hours
+# without merging (settings in .github/stale-prs.json, script in
+# .github/scripts/stale-prs.mjs).
+#
+# Runs from the default branch using the GitHub API only: it never checks out
+# or runs any pull request's code.
+name: Stale PRs
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Log matching PRs without commenting or closing'
+        type: boolean
+        default: false
+
+permissions:
+  checks: read
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  close-stale:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: stale-prs
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node .github/scripts/stale-prs.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}

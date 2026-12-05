@@ -131,9 +131,12 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 - **−1 if a maintainer has to finish it.** When a maintainer has to make
   changes on top of your pull request before it can merge, it earns 1 point
   less.
-- **Requested changes have 24 hours.** When a maintainer requests changes,
-  push an update or reply within 24 hours, or the pull request is closed. You
-  can reopen it once it's ready, if the issue is still assigned to you.
+- **Pull requests have a 24-hour window to get merged.** Pull requests opened
+  after the cutoff in [`.github/stale-prs.json`](.github/stale-prs.json) that
+  remain open past 24 hours without merging (including unaddressed requested
+  changes or failing checks) are automatically closed. If you think it is a
+  genuine PR, reopen it and reach out to the founders directly on
+  [Discord](https://discord.gg/k7VWV5Gac9).
 - **Quality over quantity.** Pull requests need tests and passing CI. Tiny
   pull requests split up to collect points, or generated changes nobody
   tested, get `points:0`. AI tools are fine; you are responsible for
@@ -155,6 +158,8 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 The check is [`.github/workflows/points-check.yml`](.github/workflows/points-check.yml).
 Claims are handled by [`.github/workflows/claims.yml`](.github/workflows/claims.yml)
 (settings in [`.github/claims.json`](.github/claims.json)).
+Stale pull requests are auto-closed by [`.github/workflows/stale-prs.yml`](.github/workflows/stale-prs.yml)
+(settings in [`.github/stale-prs.json`](.github/stale-prs.json)).
 The board is recomputed from GitHub by
 [`.github/workflows/leaderboard.yml`](.github/workflows/leaderboard.yml)
 (scoring in [`.github/scripts/leaderboard.mjs`](.github/scripts/leaderboard.mjs),
