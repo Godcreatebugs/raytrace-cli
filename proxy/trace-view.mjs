@@ -216,7 +216,10 @@ export async function readTraces(db, {
     }
     const spanIds = trace.requests.map((request) => request.id);
     const divergenceRows = (await db.divergence(spanIds)).filter((row) => row.call_id);
-    const byCallId = new Map(divergenceRows.map((row) => [row.call_id, row]));
+    const callKey = (exchangeId, callId, outputIndex) => JSON.stringify([exchangeId, callId, outputIndex]);
+    const byCall = new Map(divergenceRows.map((row) => [callKey(row.span_id, row.call_id, row.output_index), row]));
+    const isUnique = (origin) => originByCall.get(`${origin.session_id || ''}:${origin.call_id}`) === origin;
+    const realFor = (origin) => origin ? byCall.get(callKey(origin.exchange_id, origin.call_id, origin.output_index)) : null;
     // Processes that ran underneath each call. divergence() joins on call_id
     // and a descendant's is null by definition, so these need their own query
     // (inherited attributions; see db.descendants in evidence-store.mjs).
@@ -273,9 +276,9 @@ export async function readTraces(db, {
           tier: real.tier ?? null,
         };
       }
-      const facts = activityFacts.get(origin.call_id) ?? [];
+      const facts = isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [];
       const fileFacts = facts.filter((fact) => fact.kind === 'file');
-      const snapshot = snapshots.get(origin.call_id) ?? null;
+      const snapshot = isUnique(origin) ? snapshots.get(origin.call_id) ?? null : null;
       if (origin.kind === 'file') {
         if (fileFacts.length > 0) {
           const fromReport = fileFacts.some((fact) => fact.call_from === 'tool_report');
@@ -352,10 +355,10 @@ export async function readTraces(db, {
       };
     };
 
-    const originByCallId = new Map(traceOrigins.map((origin) => [origin.call_id, origin]));
+    const originByCallId = new Map(traceOrigins.filter(isUnique).map((origin) => [origin.call_id, origin]));
     trace.evidence = trace.evidence.map((item) => {
-      const real = item.call_id ? byCallId.get(item.call_id) : null;
       const origin = item.call_id ? originByCallId.get(item.call_id) : null;
+      const real = realFor(origin);
       if (!real && !origin) return item;
       const resolved = origin ? factVerification(origin, real) : {
         outcome: real.outcome,
@@ -385,7 +388,7 @@ export async function readTraces(db, {
         // The call's own process, so the decision chain can say which pid
         // this call ran as and jump to it in the sandbox tree.
         ...executionFields(real),
-        descendants: descendantsByCall.get(item.call_id) ?? [],
+        descendants: origin && isUnique(origin) ? descendantsByCall.get(item.call_id) ?? [] : [],
         descendant_count: real?.descendant_count ?? 0,
         verified: resolved.verified,
         // Whether the agent's own report of the result (exit code, wall
@@ -404,11 +407,11 @@ export async function readTraces(db, {
     // input — it covers every call this trace ever proposed, including one
     // in the very last response with no later request to resend it into.
     trace.callVerifications = traceOrigins.map((origin) => {
-      const real = byCallId.get(origin.call_id);
+      const real = realFor(origin);
       const resolved = factVerification(origin, real);
-      const callDescendants = descendantsByCall.get(origin.call_id) ?? [];
-      const callSnapshot = snapshots.get(origin.call_id) ?? null;
-      const callContext = toolContexts.get(origin.call_id);
+      const callDescendants = isUnique(origin) ? descendantsByCall.get(origin.call_id) ?? [] : [];
+      const callSnapshot = isUnique(origin) ? snapshots.get(origin.call_id) ?? null : null;
+      const callContext = isUnique(origin) ? toolContexts.get(origin.call_id) : null;
       const callArgs = origin.args ?? callContext?.args ?? null;
       const commandText = origin.kind === 'command'
         ? (Array.isArray(real?.argv) && real.argv.length ? real.argv.join(' ') : origin.proposed)
@@ -418,8 +421,8 @@ export async function readTraces(db, {
         descendants: callDescendants,
         toolName: origin.name,
         args: callArgs,
-        fileTargets: fileTargets.get(origin.call_id) ?? [],
-        activityFacts: activityFacts.get(origin.call_id) ?? [],
+        fileTargets: isUnique(origin) ? fileTargets.get(origin.call_id) ?? [] : [],
+        activityFacts: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [],
         snapshot: callSnapshot,
         filePolicy: activeFilePolicy,
         workspaceRoot: policyWorkspaceRoot,
@@ -458,10 +461,10 @@ export async function readTraces(db, {
         file_violations: fileViolations,
         // Where this call connected to, from host-observed network/dns facts
         // (hosted store only today), so exports can list destinations.
-        network: [...new Set((activityFacts.get(origin.call_id) ?? [])
+        network: [...new Set((isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [])
           .filter((fact) => (fact.kind === 'network' || fact.kind === 'dns') && fact.subject)
           .map((fact) => String(fact.subject)))],
-        ...(includeActivity ? { activity: activityFacts.get(origin.call_id) ?? [] } : {}),
+        ...(includeActivity ? { activity: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [] } : {}),
       };
     });
     // Compare only with snapshots and calls from earlier exchanges; later

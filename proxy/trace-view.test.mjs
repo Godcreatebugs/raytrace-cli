@@ -27,6 +27,21 @@ test('reused call IDs stay session-scoped and ambiguous same-session IDs stay un
  assert.ok(traces.every(t=>!t.events.some(e=>e.title.startsWith('Tool result:'))));
 });
 
+test('reused call IDs do not inherit another exchange’s runtime evidence', async () => {
+ const make=(id)=>({span_id:id,trace_id:'turn',session_id:'session',provider:'test',timestamp:'2026-11-03T00:00:00Z',promptTitle:'test',
+   request:{payload:{input:[]}},response:{payload:{output:[{type:'function_call',call_id:'reused',name:'Bash',arguments:'{}'}]}}});
+ const rows=[make('first'),make('second')];
+ const db={exchangeRows:async()=>rows,divergence:async()=>[
+   {span_id:'first',output_index:0,call_id:'reused',outcome:'executed',pid:11,kernel_confirmed:1,status:'completed'},
+   {span_id:'second',output_index:0,call_id:'reused',outcome:'executed',pid:22,kernel_confirmed:1,status:'failed'}],
+   descendants:async()=>[],snapshotsForCalls:async()=>new Map([['reused',{changed:true,changes:[{path:'wrong.js'}]}]]),
+   activityFactsForCalls:async()=>new Map([['reused',[{kind:'network',subject:'example.test'}]]])};
+ const [trace]=await readTraces(db,{includeHistory:true,includeActivity:true});
+ assert.deepEqual(trace.callVerifications.map((call)=>call.pid),[11,22]);
+ assert.ok(trace.callVerifications.every((call)=>call.snapshot===null));
+ assert.ok(trace.callVerifications.every((call)=>call.network.length===0 && call.activity.length===0));
+});
+
 test('synthesizes terminal tool results for proposed calls with no subsequent exchange', async () => {
   const fakeRow = {
     span_id: 'span-1',
