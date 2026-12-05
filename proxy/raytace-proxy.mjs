@@ -185,7 +185,7 @@ function sandboxPolicyResolver() {
   };
   return (sandboxId) => {
     if (!sandboxId) return null;
-    if (boxes === null) {
+    if (boxes === null || !boxes[sandboxId]) {
       try { boxes = JSON.parse(readFileSync(join(dataDir, 'sandboxes.json'), 'utf8')); }
       catch { boxes = {}; }
     }
@@ -1038,9 +1038,11 @@ const server = createServer(async (req, res) => {
       if (contentType.includes('application/json')) try { responsePayload = JSON.parse(responseBody); } catch { /* record hash */ }
       else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
     }
-    if (req.url === '/v1/chat/completions') responsePayload = normalizeChatCompletion(responsePayload);
+    let reqPathname = String(req.url || '').split('?')[0];
+    try { reqPathname = new URL(req.url || '/', 'http://localhost').pathname; } catch { /* keep fallback */ }
+    if (reqPathname === '/v1/chat/completions') responsePayload = normalizeChatCompletion(responsePayload);
     const replayHeaders = routed.headers;
-    if (requestPayload && responsePayload && req.url.endsWith('/responses') && response.ok) {
+    if (requestPayload && responsePayload && reqPathname.endsWith('/responses') && response.ok) {
       liveExchanges.set(spanId, { payload: requestPayload, response: responsePayload, provider: selectedProvider, route: req.url, upstreamUrl: routed.url, headers: replayHeaders });
       while (liveExchanges.size > 10) liveExchanges.delete(liveExchanges.keys().next().value);
       setTimeout(() => liveExchanges.delete(spanId), 30 * 60 * 1000).unref();
