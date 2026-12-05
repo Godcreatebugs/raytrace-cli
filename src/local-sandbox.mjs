@@ -10,9 +10,9 @@
 // Lima picks the VM type for the host: macOS and Linux work; Windows is
 // experimental. Sign in to Claude Code or Codex inside the sandbox: no key is
 // passed in from here.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, posix } from 'node:path';
 import { AGENTS } from './agents.mjs';
 import { paths } from './paths.mjs';
@@ -129,25 +129,144 @@ export function setupVersion(folder = SOURCE) {
   return hash.digest('hex').slice(0, 16);
 }
 
+const VM_SETUP_TIMEOUT_MS = 15 * 60 * 1000;
+const PROGRESS_INTERVAL_MS = 20_000;
+
+const STAGE_PATTERNS = [
+  [/download(?:ing)?\s+(?:the\s+)?image|attempting to download/i, 'downloading base Ubuntu image'],
+  [/converting.*disk|creating instance|starting.*vm/i, 'preparing VM disk and instance'],
+  [/waiting for (?:ssh|the essential requirement|hostagent)/i, 'booting VM and waiting for SSH'],
+  [/cloud-init|user-data|provision/i, 'running initial VM provisioning'],
+  [/gvisor|runsc/i, 'installing gVisor runtime in VM'],
+  [/docker|pulling|building/i, 'building local sandbox image'],
+];
+
+/** Maps a raw Lima/setup log line to a short milestone label, or null. */
+export function vmProgressStage(line) {
+  const text = String(line ?? '').trim();
+  if (!text) return null;
+  for (const [pattern, label] of STAGE_PATTERNS) {
+    if (pattern.test(text)) return label;
+  }
+  return null;
+}
+
+/** Builds an actionable recovery error when VM setup or startup fails or hangs. */
+export function formatVmSetupError({ action = 'start', vmName = VM, status = null, logFile = VM_LOG, limactlCmd = 'limactl', detail = '', timedOut = false } = {}) {
+  const header = status === 'Broken'
+    ? `The RayTrace VM "${vmName}" is in a broken state from an incomplete setup.`
+    : timedOut
+      ? `Setting up the RayTrace VM "${vmName}" timed out during ${action}.`
+      : `Could not ${action} the RayTrace VM "${vmName}".`;
+  const lines = [header];
+  if (detail) lines.push(detail);
+  const reset = `${limactlCmd.includes(' ') ? JSON.stringify(limactlCmd) : limactlCmd} delete --force ${vmName}`;
+  lines.push(
+    '',
+    'Next steps:',
+    `  1. Inspect logs: ${logFile}`,
+    '  2. Check host & VM status: raytrace doctor',
+  );
+  if (status && status !== 'Running') {
+    lines.push(`  3. Reset the half-created VM and retry: ${reset} && raytrace sandbox create --local`);
+  }
+  return lines.join('\n');
+}
+
+function runLimaWithProgress(args, { stepLabel, timeoutMs = VM_SETUP_TIMEOUT_MS, intervalMs = PROGRESS_INTERVAL_MS, log = say } = {}) {
+  mkdirSync(paths.logs, { recursive: true });
+  appendFileSync(VM_LOG, `\n=== ${new Date().toISOString()} limactl ${args.join(' ')} ===\n`);
+  const binary = limactlBinary();
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const started = Date.now();
+    let lastStage = null;
+    let partial = '';
+    let timedOut = false;
+
+    const reportElapsed = (stage = lastStage) => {
+      const secs = Math.max(1, Math.round((Date.now() - started) / 1000));
+      log(`  ... ${stepLabel}${stage ? `: ${stage}` : ''} (${secs}s)`);
+    };
+
+    const handleChunk = (chunk) => {
+      const text = chunk.toString('utf8');
+      appendFileSync(VM_LOG, text);
+      partial += text;
+      const parts = partial.split(/\r?\n/);
+      partial = parts.pop() ?? '';
+      for (const row of parts) {
+        const stage = vmProgressStage(row);
+        if (stage && stage !== lastStage) {
+          lastStage = stage;
+          reportElapsed(stage);
+        }
+      }
+    };
+
+    child.stdout.on('data', handleChunk);
+    child.stderr.on('data', handleChunk);
+    const heartbeat = setInterval(() => reportElapsed(), intervalMs);
+    heartbeat.unref?.();
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), 3000).unref?.();
+    }, timeoutMs);
+    timer.unref?.();
+
+    const finish = (err, code) => {
+      clearInterval(heartbeat);
+      clearTimeout(timer);
+      if (partial) appendFileSync(VM_LOG, `${partial}\n`);
+      if (err) return reject(err);
+      if (!timedOut && code === 0) return resolve();
+      let currentStatus = null;
+      try { currentStatus = vmStatus(); } catch { /* leave null */ }
+      reject(new Error(formatVmSetupError({
+        action: args[0] || 'setup',
+        vmName: VM,
+        status: currentStatus,
+        logFile: VM_LOG,
+        limactlCmd: binary,
+        detail: tail(VM_LOG),
+        timedOut,
+      })));
+    };
+
+    child.on('error', (error) => finish(error, 1));
+    child.on('close', (code) => finish(null, code ?? 1));
+  });
+}
+
 /** The VM up, with gVisor, the collector and the sandbox image as this CLI ships them. */
-function ensureVm() {
+async function ensureVm() {
   const status = vmStatus();
+  if (status === 'Broken') {
+    throw new Error(formatVmSetupError({
+      action: 'start',
+      vmName: VM,
+      status,
+      logFile: VM_LOG,
+      limactlCmd: limactlBinary(),
+    }));
+  }
   if (!status) {
-    say(`Creating the RayTrace VM "${VM}" (first time only: it downloads Ubuntu, a few minutes)...`);
-    limactl(['start', '--name', VM, '--tty=false', join(SOURCE, 'lima.yaml')], { log: true });
+    say(`Creating the RayTrace VM "${VM}" (first time only: downloads Ubuntu and sets up the VM, a few minutes; log: ${VM_LOG})...`);
+    await runLimaWithProgress(['start', '--name', VM, '--tty=false', join(SOURCE, 'lima.yaml')], { stepLabel: 'VM creation' });
   } else if (status !== 'Running') {
-    say(`Starting the RayTrace VM "${VM}"...`);
-    limactl(['start', '--tty=false', VM], { log: true });
+    say(`Starting the RayTrace VM "${VM}" (status: ${status})...`);
+    await runLimaWithProgress(['start', '--tty=false', VM], { stepLabel: 'VM startup' });
   }
   const version = setupVersion();
   const installed = inVm(['cat', SETUP_MARK], { check: false }).stdout?.trim();
-  if (installed !== version) installInVm(version);
+  if (installed !== version) await installInVm(version);
   // Through stdin: arguments are visible to every account in `ps`. Written each
   // time, so a new token or a rebuilt VM never leaves the viewer locked.
   inVm(['sh', '-c', 'umask 077; cat > /etc/raytace/viewer-token'], { input: `${viewerTokenFor(ensureToken(paths.home))}\n` });
 }
 
-function installInVm(version) {
+async function installInVm(version) {
   say(`Installing gVisor, the evidence collector and the sandbox image in the VM (a few minutes; progress in ${VM_LOG})...`);
   inVm(['rm', '-rf', '/tmp/raytrace-sandbox-source']);
   limactl(['shell', '--workdir', '/', VM, 'mkdir', '-p', '/tmp/raytrace-sandbox-source']);
@@ -155,7 +274,7 @@ function installInVm(version) {
   // Only worker/sandbox is copied, not package.json: the core learns its version from this
   // (core.version()), which names the image it builds and what `projects.py version` reports.
   inVm(['sh', '-c', 'cat > /tmp/raytrace-sandbox-source/VERSION'], { input: `${packageVersion()}\n` });
-  inVm(['python3', '/tmp/raytrace-sandbox-source/setup.py'], { log: true });
+  await runLimaWithProgress(['shell', '--workdir', '/', VM, 'sudo', 'python3', '/tmp/raytrace-sandbox-source/setup.py'], { stepLabel: 'VM image setup' });
   inVm(['sh', '-c', `echo ${version} > ${SETUP_MARK}`]);
 }
 
@@ -223,7 +342,7 @@ export function sandboxName(flags, root) {
 }
 
 export async function create(name, { root, files, skipped, total, archive }) {
-  ensureVm();
+  await ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
@@ -263,7 +382,7 @@ export async function branch(parentRef, {
   const boxes = registry();
   const parent = boxes[parentId];
   const childName = requestedName ? sandboxName({ name: requestedName }, parent.root || parent.name) : defaultBranchName(parent.name, boxes);
-  ensureVm();
+  await ensureVm();
   const childId = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
   say(`Branching local sandbox ${childName} from ${parent.name} (${parentId})...`);
@@ -349,7 +468,7 @@ function startWithHook(id) {
 
 export async function start(id) {
   id = pickId(id);
-  ensureVm();
+  await ensureVm();
   startWithHook(id);
   await ensureBridge();
   say(`${registry()[id].name} running`);
@@ -397,7 +516,7 @@ export async function files(ref, change = {}) {
   const changing = ['restrict', 'report', 'clear'].some((key) => change[key]?.length);
   // Refuse a bad path before the VM is started for it.
   if (changing) changedLists({}, change);
-  ensureVm();
+  await ensureVm();
   const { name } = registry()[id];
   const read = (args, options) => JSON.parse(projects(args, options).stdout);
   let lists = read(['guardrails', id]);
@@ -468,7 +587,7 @@ export async function destroy(ref, flags, { ask, interactive }) {
       && /^y(es)?$/i.test((await ask('Also delete the logs captured in this sandbox? (yes/no) [no]: ')).trim());
   }
 
-  ensureVm();
+  await ensureVm();
   const inVmNow = JSON.parse(projects(['list']).stdout || '[]');
   const exists = inVmNow.some((item) => item.id === id);
   // Its Playground forks, which are sandboxes of their own in the VM.
@@ -525,7 +644,7 @@ export const promptsLink = (id) => `http://127.0.0.1:${portOf(readConfig())}/?bo
 
 export async function shell(id, { agent } = {}) {
   id = pickId(id);
-  ensureVm();
+  await ensureVm();
   startWithHook(id);
   await ensureBridge();
   const { name } = registry()[id];
