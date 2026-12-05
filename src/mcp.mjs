@@ -28,6 +28,7 @@ import { install, paths } from './paths.mjs';
 import { openTerminal, shellQuote } from './terminal.mjs';
 import { AGENTS } from './agents.mjs';
 import { checkId, connectRepo, creditPlan, isCreditRefusal, listProject, liveSandboxes, packArchive, parseInheritScopes, repoRoot, upload, validateSize } from './sandbox.mjs';
+import { blockedLine, describeModel, modelFields, usd } from './models.mjs';
 import { ACCOUNT_URL, githubRepo, localRepo, pushPrefix } from './github.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -43,6 +44,7 @@ const INSTRUCTIONS = `RayTrace sandboxes: isolated copies of a Git project where
 - create_sandbox opens a terminal connected to the new sandbox with a coding agent starting in it (connect: false to skip), and connect_sandbox does the same for an existing one: that is how the user works in a sandbox, and their session there is recorded. The agent is Claude Code unless the user asks for Codex (agent: "codex"); it runs without approval prompts, since the sandbox contains it. The first time in each sandbox, the agent asks them to sign in.
 - create_sandbox with github: true (cloud only) also makes the new sandbox a clone of the project's GitHub repository (github_repo for another one), which its agent can fetch and push to its own raytrace/<8 characters of the id>/ branches, never main. An org admin connects GitHub on the account page first (${ACCOUNT_URL}); if create_sandbox says it is not connected, tell the user why, and that the sandbox was still created.
 - run_command, get_command_result and cancel_command work on cloud sandboxes only.
+- Cloud sandboxes can run on RayTrace's managed models instead of the user's own sign-in: list_models lists them with billed prices; pass model (and optional model_policy, max_model_spend_usd) to create_sandbox or branch_sandbox, view or update them with sandbox_model, and check compute/model spend and branch trees with sandbox_usage.
 - destroy_sandbox on a local sandbox keeps its captured logs (moved to ~/.raytrace/archive) unless delete_logs is true; ask the user which they want.`;
 
 const COMMAND_MAX = 16000;
@@ -50,6 +52,9 @@ const commandIdSchema = { type: 'string', pattern: '^cmd-[a-f0-9]{32}$', descrip
 const idSchema = { type: 'string', pattern: '^rtp-[a-f0-9]{32}$', description: 'The cloud sandbox id (rtp-...), from list_sandboxes.' };
 const agentSchema = { type: 'string', enum: ['claude', 'codex'], description: 'The coding agent to start in the terminal: claude (Claude Code, the default) or codex (Codex).' };
 const refSchema = { type: 'string', minLength: 1, maxLength: 64, description: "A cloud sandbox's id (rtp-...), or a local sandbox's name, from list_sandboxes." };
+const modelPolicySchema = { type: 'string', enum: ['pinned', 'catalog'], description: 'Cloud only: model policy — pinned (only this model) or catalog (any catalog model).' };
+const maxModelSpendSchema = { type: ['number', 'null'], exclusiveMinimum: 0, description: 'Cloud only: per-sandbox model spend cap in USD (> 0), or null for no cap (defaults to 25).' };
+const nullableModelSchema = { type: ['string', 'null'], minLength: 1, maxLength: 100, description: 'Cloud only: RayTrace model id from list_models, or null / "none" to use your own Claude / Codex sign-in.' };
 
 const TOOLS = [
   {
@@ -96,6 +101,9 @@ const TOOLS = [
         inherit_git: { type: 'string', enum: ['none', 'read', 'write'], description: 'With parent (cloud only): attenuated Git repository access inherited from parent. Defaults to "none".' },
         parent_turn_id: { type: 'string', minLength: 1, maxLength: 80, description: 'With parent: optional parent trace/turn ID to link in lineage metadata.' },
         env_profile: { type: 'string', description: 'Cloud only: attach an encrypted organization env profile (by ID or name). Values are injected only at command/shell exec time and scrubbed from recorded traces.' },
+        model: { ...nullableModelSchema, description: 'Cloud only: RayTrace model id from list_models so agents run on RayTrace credit instead of your own sign-in (with parent: null or "none" switches the child back to your own sign-in).' },
+        model_policy: modelPolicySchema,
+        max_model_spend_usd: maxModelSpendSchema,
         without_beta_credit: { type: 'boolean', description: "Create a regular sandbox, not the user's free beta sandbox. Only after the user agrees, when create_sandbox reported their free beta sandbox expired or already created." },
       },
       additionalProperties: false,
@@ -186,6 +194,9 @@ const TOOLS = [
         inherit_git: { type: 'string', enum: ['none', 'read', 'write'], description: 'Cloud only: Git repository access inherited from parent (attenuated; never escalates above parent). Defaults to "none".' },
         inherit_env_profile: { type: 'boolean', description: 'Cloud only: inherit the parent sandbox env profile (re-checked against caller RBAC). Defaults to false.' },
         env_profile: { type: 'string', minLength: 1, maxLength: 80, description: 'Cloud only: explicit org env profile (name or envp-... ID) to attach to the child.' },
+        model: nullableModelSchema,
+        model_policy: modelPolicySchema,
+        max_model_spend_usd: maxModelSpendSchema,
         parent_turn_id: { type: 'string', minLength: 1, maxLength: 80, description: 'Optional parent trace/turn ID to link in lineage metadata.' },
       },
       required: ['parent'],
@@ -209,6 +220,42 @@ const TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: 'list_models',
+    title: 'List RayTrace models',
+    description: "List RayTrace's managed models with billed prices (10% fee included), context windows and verified agents. Use a model id with create_sandbox, branch_sandbox or sandbox_model (cloud only).",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: 'sandbox_model',
+    title: 'View or change sandbox model',
+    description: 'Cloud only: view which models a sandbox runs on and its spend cap, or change its model, policy or spend cap. Omit model fields to inspect; pass model: null (or "none") to return to your own sign-in.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: idSchema,
+        model: nullableModelSchema,
+        model_policy: modelPolicySchema,
+        max_model_spend_usd: maxModelSpendSchema,
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: 'sandbox_usage',
+    title: 'Sandbox spend and usage',
+    description: 'Cloud only: view compute and model spend, spend cap usage, per-model breakdown, and branch tree comparison (with latest test outcomes) for a sandbox.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: idSchema },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
   },
 ];
 
@@ -280,6 +327,7 @@ function describe(box) {
   if (box.parent_sandbox_id) tags.push(`from ${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}`);
   if (box.master_name) tags.push(`master ${box.master_name}${box.master_version ? ` v${box.master_version}` : ''}`);
   if (box.env_profile_name) tags.push(`env ${box.env_profile_name}`);
+  if (box.model_billing_mode === 'managed' && box.default_model) tags.push(`model ${box.default_model}`);
   const meta = tags.length ? `  [${tags.join(' · ')}]` : '';
   const beta = box.beta ? `, free beta sandbox${betaEnds(box) ? ` until ${formatCreditDeadline(betaEnds(box))}` : ''}` : '';
   return `${box.id}  ${box.status}  ${box.name}${meta}${age}${beta}`;
@@ -385,6 +433,7 @@ function githubTarget(root, wanted, named) {
 async function createSandbox({ path, name, size, local = false, install_lima: installLima = false, connect = true, agent = 'claude',
   github: wantGithub = false, github_repo: namedRepo, master, empty = false, parent, inherit,
   inherit_git: inheritGit = 'none', parent_turn_id: parentTurnId, env_profile: envProfile,
+  model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd,
   without_beta_credit: plain = false }, step) {
   if (!AGENTS[agent]) throw new ToolError(`agent must be one of: ${Object.keys(AGENTS).join(', ')}.`);
   if (parent) {
@@ -401,7 +450,7 @@ async function createSandbox({ path, name, size, local = false, install_lima: in
       parent, name, size, local: isLocalParent,
       inheritWorkspace: scopes.workspace, inheritEnv: scopes.env,
       inheritEnvProfile: scopes.secrets, inheritAuth: scopes.auth,
-      inheritGit, envProfile, parentTurnId, connect, agent,
+      inheritGit, envProfile, model, modelPolicy, maxModelSpendUsd, parentTurnId, connect, agent,
     });
   }
   if (inherit !== undefined || inheritGit !== 'none' || parentTurnId !== undefined) {
@@ -411,8 +460,12 @@ async function createSandbox({ path, name, size, local = false, install_lima: in
   if (local && master !== undefined && master !== '') throw new ToolError('Master sandboxes apply to cloud sandboxes only; leave out master for a local sandbox.');
   if (local && envProfile !== undefined && envProfile !== '') throw new ToolError('Env profiles apply to cloud sandboxes only; leave out env_profile for a local sandbox.');
   if (local && size !== undefined) throw new ToolError('size applies to cloud sandboxes only; leave out size for a local sandbox.');
+  if (local && (model !== undefined || modelPolicy !== undefined || maxModelSpendUsd !== undefined)) {
+    throw new ToolError('RayTrace models run in cloud sandboxes only; leave out model, model_policy and max_model_spend_usd for a local sandbox.');
+  }
   if (empty && !master) throw new ToolError('empty: true requires master or parent.');
 
+  const modelPayload = local ? {} : mcpModelFields({ model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd });
   const root = empty ? null : await projectRoot(path);
   if (local) return createLocal(root, name, installLima, connect && agent, step);
   const requestedSize = size ? validateSize(size) : null;
@@ -444,7 +497,7 @@ async function createSandbox({ path, name, size, local = false, install_lima: in
   step('Creating the sandbox');
   let box;
   try {
-    box = await upload(archive, name || (root ? basename(root) : `${master}-sandbox`), useCredit, requestedSize, envProfile || null, master || null);
+    box = await upload(archive, name || (root ? basename(root) : `${master}-sandbox`), useCredit, requestedSize, envProfile || null, master || null, modelPayload);
   } catch (error) {
     if (!useCredit || !isCreditRefusal(error)) throw error;
     throw new ToolError(`No sandbox was created: the user's free beta sandbox ${error.status === 410 ? 'expired before it was created' : 'was already created'}. `
@@ -469,7 +522,7 @@ async function createSandbox({ path, name, size, local = false, install_lima: in
     box.env_profile_name ? `Env profile: ${box.env_profile_name}.` : '',
     connected,
     box.credit_applied ? `This is the user's free beta sandbox${betaEnds(box) ? `, until ${formatCreditDeadline(betaEnds(box))}` : ''}.` : '',
-    'The first time, Claude Code (or Codex) asks the user to sign in inside the sandbox with their own account.',
+    box.model_billing_mode === 'managed' ? describeModel(box) : 'The first time, Claude Code (or Codex) asks the user to sign in inside the sandbox with their own account.',
     box.transcripts ? 'Claude Code sessions in it are recorded.' : `Claude Code transcripts are off: ${box.transcripts_off}. Commands are still recorded.`,
     connect ? openSandbox(box.id, { agent }).message : `To work in it: connect_sandbox, or in a terminal: raytrace connect ${box.id} --${agent}. To run commands in it from here: run_command.`,
     `Recorded sessions: ${DASHBOARD}`,
@@ -725,14 +778,102 @@ async function cancelCommand({ id, command_id: commandId }) {
   return report(await commandCall('POST', id, `/${commandId}/cancel`, { body: '{}', headers: { 'content-type': 'application/json' } }));
 }
 
+// ------------------------------------------------------------- models & usage
+
+function mcpModelFields({ model, model_policy: policy, max_model_spend_usd: cap } = {}, { branch = false } = {}) {
+  if (model === null && !branch) {
+    throw new ToolError('model: null only applies to a child sandbox or sandbox_model: omit model on create_sandbox to use your own sign-in.');
+  }
+  try {
+    return modelFields({
+      ...(model !== undefined ? { model: model === null ? 'none' : model } : {}),
+      ...(policy !== undefined ? { 'model-policy': policy } : {}),
+      ...(cap !== undefined ? { 'max-model-spend': cap === null ? 'none' : String(cap) } : {}),
+    }, { branch });
+  } catch (error) {
+    throw new ToolError(error.message
+      .replaceAll('--model-policy', 'model_policy')
+      .replaceAll('--max-model-spend', 'max_model_spend_usd')
+      .replaceAll('--model', 'model'));
+  }
+}
+
+async function listModels() {
+  await requireSignIn();
+  const data = await call('GET', '/v1/models');
+  const models = data.models || [];
+  if (!models.length) return text('No RayTrace models are enabled on this server yet.', data);
+  const lines = models.map((m) => {
+    const ctx = m.context_window ? `, ${Math.round(m.context_window / 1000)}k context` : '';
+    const small = m.small_model ? `, small: ${m.small_model}` : '';
+    const agents = m.verified_agents?.length ? `, agents: ${m.verified_agents.join(', ')}` : '';
+    return `${m.id} (${m.tier}) — in ${usd(m.price_in_per_1m_usd)}/1M, out ${usd(m.price_out_per_1m_usd)}/1M, cache ${usd(m.cache_read_per_1m_usd)}/1M${ctx}${small}${agents}`;
+  });
+  lines.push('', data.fee_note || "Prices include RayTrace's 10% fee.");
+  return text(lines.join('\n'), data);
+}
+
+const cloudModelsOnly = (id) => {
+  if (isLocal(id)) throw new ToolError(`${localName(id)} is a local sandbox; RayTrace models and cloud usage apply to cloud sandboxes only.`);
+};
+
+async function sandboxModel({ id, model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd }) {
+  cloudModelsOnly(id); checkId(id);
+  const body = mcpModelFields({ model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd }, { branch: true });
+  await requireSignIn();
+  const path = `/v1/sandboxes/${id}/model`;
+  const view = Object.keys(body).length
+    ? await call('PATCH', path, { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
+    : await call('GET', path);
+  const lines = [describeModel(view)];
+  const blocked = blockedLine(view.model_blocked_reason);
+  if (blocked) lines.push(blocked);
+  if (view.note) lines.push(view.note);
+  return text(lines.join('\n'), view);
+}
+
+async function sandboxUsage({ id }) {
+  cloudModelsOnly(id); checkId(id);
+  await requireSignIn();
+  const data = await call('GET', `/v1/sandboxes/${id}/usage`);
+  const lines = [
+    `${data.name || data.id} (${data.size || 'small'}): ${usd(data.total_usd)} = compute ${usd(data.compute_usd)} + models ${usd(data.model_usd)}`,
+    describeModel(data),
+  ];
+  if (data.cap_used_pct != null) lines.push(`Cap used: ${data.cap_used_pct}%`);
+  const blocked = blockedLine(data.model_blocked_reason);
+  if (blocked) lines.push(blocked);
+  if (data.models?.length) {
+    lines.push('', 'Models:');
+    for (const m of data.models) {
+      lines.push(`  ${m.model_id}: ${m.calls} calls (${m.failed_calls} failed), ${m.input_tokens} in / ${m.output_tokens} out, ${m.cache_hit_pct}% cache hit, ${usd(m.usd, 4)}`);
+    }
+  }
+  const tree = data.branch_tree;
+  if (tree?.sandboxes?.length > 1) {
+    lines.push('', `Branch tree (${usd(tree.total_usd)} in all):`);
+    const depth = {};
+    for (const node of tree.sandboxes) {
+      depth[node.sandbox_id] = node.parent_sandbox_id in depth ? depth[node.parent_sandbox_id] + 1 : 0;
+      const outcome = node.outcome ? `${node.outcome.status} (${node.outcome.command})` : (tree.outcomes_available ? 'no test run seen' : 'tests unknown');
+      const mark = node.sandbox_id === data.id ? ' <- this one' : '';
+      lines.push(`${'  '.repeat(depth[node.sandbox_id] + 1)}${node.name || node.sandbox_id}  ${node.default_model || 'own sign-in'}  ${usd(node.total_usd)}  ${outcome}${mark}`);
+    }
+  }
+  return text(lines.join('\n'), data);
+}
+
 async function createChildSandbox({ parent, name, size, local = false, inheritWorkspace = true, inheritEnv = true,
   inheritGit = 'none', inheritEnvProfile = false, inheritAuth = false,
-  envProfile, parentTurnId, connect = false, agent = 'claude' }) {
+  envProfile, model, modelPolicy, maxModelSpendUsd, parentTurnId, connect = false, agent = 'claude' }) {
   const isLocalParent = Boolean(local || isLocal(parent));
   if (isLocalParent) {
     if (inheritGit && inheritGit !== 'none') throw new ToolError('inherit_git applies to cloud sandboxes only.');
     if (inheritEnvProfile || envProfile) throw new ToolError('Env profiles apply to cloud sandboxes only.');
     if (size) throw new ToolError('size applies to cloud sandboxes only.');
+    if (model !== undefined || modelPolicy !== undefined || maxModelSpendUsd !== undefined) {
+      throw new ToolError('RayTrace models run in cloud sandboxes only; leave out model, model_policy and max_model_spend_usd for a local sandbox.');
+    }
     const scopes = [];
     if (inheritWorkspace) scopes.push('workspace');
     if (inheritEnv) scopes.push('env');
@@ -750,6 +891,7 @@ async function createChildSandbox({ parent, name, size, local = false, inheritWo
     return childBox ? text(result.content[0].text, { sandbox: childBox, local: true, parent_sandbox_id: childBox.parent_sandbox_id, connect: `raytrace connect ${childBox.name}` }) : result;
   }
   cloudId(parent);
+  const modelPayload = mcpModelFields({ model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd }, { branch: true });
   await requireSignIn();
   const payload = {
     ...(name ? { name } : {}),
@@ -761,6 +903,7 @@ async function createChildSandbox({ parent, name, size, local = false, inheritWo
     inherit_auth: inheritAuth,
     ...(envProfile ? { env_profile: envProfile } : {}),
     ...(parentTurnId ? { parent_turn_id: parentTurnId } : {}),
+    ...modelPayload,
   };
   let child;
   try {
@@ -771,6 +914,7 @@ async function createChildSandbox({ parent, name, size, local = false, inheritWo
   const lines = [
     `Branched sandbox ${child.id} (${child.name || 'child'}) from ${parent}.`,
     child.parent_turn_id ? `Parent turn: ${child.parent_turn_id}` : '',
+    'model_billing_mode' in child ? describeModel(child) : '',
     connect ? openSandbox(child.id, { agent }).message : `Connect: raytrace connect ${child.id}`,
   ];
   return text(lines.filter(Boolean).join('\n'),
@@ -780,11 +924,11 @@ async function createChildSandbox({ parent, name, size, local = false, inheritWo
 async function branchSandbox({ parent, name, size, inherit_workspace: inheritWorkspace = true,
   inherit_env: inheritEnv = true, inherit_auth: inheritAuth = false,
   inherit_git: inheritGit = 'none', inherit_env_profile: inheritEnvProfile = false,
-  env_profile: envProfile, parent_turn_id: parentTurnId }) {
+  env_profile: envProfile, model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd, parent_turn_id: parentTurnId }) {
   return createChildSandbox({
     parent, name, size,
     inheritWorkspace, inheritEnv, inheritAuth,
-    inheritGit, inheritEnvProfile, envProfile, parentTurnId,
+    inheritGit, inheritEnvProfile, envProfile, model, modelPolicy, maxModelSpendUsd, parentTurnId,
     connect: false,
   });
 }
@@ -802,6 +946,9 @@ const HANDLERS = {
   run_command: (args) => runCommand(args),
   get_command_result: (args) => getCommandResult(args),
   cancel_command: (args) => cancelCommand(args),
+  list_models: () => listModels(),
+  sandbox_model: (args) => sandboxModel(args),
+  sandbox_usage: (args) => sandboxUsage(args),
 };
 
 // ------------------------------------------------------------- argument checks
@@ -810,19 +957,26 @@ const isPlainObject = (value) => value !== null && typeof value === 'object' && 
 
 /** What is wrong with `value` for `schema`, as a sentence naming `field`; null when it fits. Only the keywords TOOLS use. */
 function checkValue(field, value, schema) {
-  if (schema.type === 'boolean' && typeof value !== 'boolean') return `${field} must be true or false.`;
-  if (schema.type === 'string') {
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if (value === null) return types.includes('null') ? null : `${field} must not be null.`;
+  const scalar = types.find((type) => type !== 'null');
+  if (scalar === 'boolean' && typeof value !== 'boolean') return `${field} must be true or false.`;
+  if (scalar === 'string') {
     if (typeof value !== 'string') return `${field} must be a string.`;
     if (schema.minLength !== undefined && value.length < schema.minLength) return `${field} must be at least ${schema.minLength} character${schema.minLength === 1 ? '' : 's'} long.`;
     if (schema.maxLength !== undefined && value.length > schema.maxLength) return `${field} must be at most ${schema.maxLength} characters long.`;
     if (schema.pattern && !new RegExp(schema.pattern).test(value)) return `${field} is not in the expected format (${schema.pattern}).`;
   }
-  if (schema.type === 'integer') {
-    if (!Number.isInteger(value)) return `${field} must be a whole number.`;
-    const { minimum, maximum } = schema;
+  if (scalar === 'integer' || scalar === 'number') {
+    if (scalar === 'integer' ? !Number.isInteger(value) : (typeof value !== 'number' || !Number.isFinite(value))) {
+      return scalar === 'integer' ? `${field} must be a whole number.` : `${field} must be a number.`;
+    }
+    const { minimum, maximum, exclusiveMinimum } = schema;
+    if (exclusiveMinimum !== undefined && value <= exclusiveMinimum) return `${field} must be greater than ${exclusiveMinimum}.`;
     if ((minimum !== undefined && value < minimum) || (maximum !== undefined && value > maximum)) {
-      if (minimum !== undefined && maximum !== undefined) return `${field} must be a whole number from ${minimum} to ${maximum}.`;
-      return minimum !== undefined ? `${field} must be a whole number of at least ${minimum}.` : `${field} must be a whole number of at most ${maximum}.`;
+      const noun = scalar === 'integer' ? 'a whole number' : 'a number';
+      if (minimum !== undefined && maximum !== undefined) return `${field} must be ${noun} from ${minimum} to ${maximum}.`;
+      return minimum !== undefined ? `${field} must be ${noun} of at least ${minimum}.` : `${field} must be ${noun} of at most ${maximum}.`;
     }
   }
   if (schema.enum && !schema.enum.includes(value)) return `${field} must be one of: ${schema.enum.join(', ')}.`;

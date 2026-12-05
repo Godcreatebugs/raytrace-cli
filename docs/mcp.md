@@ -98,13 +98,16 @@ This is the full list of tools exposed by `raytrace mcp`.
 | Tool | What it does |
 |---|---|
 | `login` | signs in to RayTrace (cloud only): shows a code to approve in the browser |
-| `create_sandbox` | creates a sandbox from the open Git project, a cloud Master Sandbox (`master`, optional `empty: true` with no Git repo needed), or an existing `parent` sandbox (`parent` + exact-set `inherit` scopes, optional `inherit_git`, `parent_turn_id`). Supports `local: true`, `size` (`small`/`medium`/`large`), `env_profile`, `agent`, `connect`, and `github: true` (`github_repo`) |
-| `branch_sandbox` | creates a child sandbox (cloud or local) from a `parent`: clones `/workspace` (`inherit_workspace`), `/opt/env` (`inherit_env`), optional allowlisted agent login (`inherit_auth`; cloud parent owner only), and on cloud optional attenuated `inherit_git` (`"none"`, `"read"`, `"write"`) and `inherit_env_profile` |
+| `create_sandbox` | creates a sandbox from the open Git project, a cloud Master Sandbox (`master`, optional `empty: true` with no Git repo needed), or an existing `parent` sandbox (`parent` + exact-set `inherit` scopes, optional `inherit_git`, `parent_turn_id`). Supports `local: true`, `size` (`small`/`medium`/`large`), `env_profile`, `model` / `model_policy` / `max_model_spend_usd` (cloud only), `agent`, `connect`, and `github: true` (`github_repo`) |
+| `branch_sandbox` | creates a child sandbox (cloud or local) from a `parent`: clones `/workspace` (`inherit_workspace`), `/opt/env` (`inherit_env`), optional allowlisted agent login (`inherit_auth`; cloud parent owner only), and on cloud optional attenuated `inherit_git` (`"none"`, `"read"`, `"write"`), `inherit_env_profile`, and `model` (`null`/`"none"` to return to your own sign-in), `model_policy`, `max_model_spend_usd` |
 | `connect_sandbox` | opens a terminal in an existing sandbox with Claude Code (default), Codex (`agent: "codex"`) or a plain shell (`agent: "none"`); starts it first if it's stopped |
-| `list_sandboxes`, `sandbox_status` | your local and cloud sandboxes (including master, env profile, and parent lineage), and one sandbox's details or creation progress |
+| `list_sandboxes`, `sandbox_status` | your local and cloud sandboxes (including master, env profile, model, and parent lineage), and one sandbox's details or creation progress |
 | `start_sandbox`, `stop_sandbox` | stopping keeps the files |
 | `destroy_sandbox` | deletes a sandbox. Cloud: its traces go too, unless `keep_traces` (paid plans). Local: its logs are archived, unless `delete_logs` |
 | `run_command`, `get_command_result`, `cancel_command` | run shell commands in a cloud sandbox from the chat: up to 4 at once, 120 s by default and at most 30 minutes, with the real exit code and output |
+| `list_models` | lists RayTrace's managed models with billed prices (10% fee included), context windows and verified agents (cloud only) |
+| `sandbox_model` | views or changes a cloud sandbox's managed model, policy (`pinned`/`catalog`) and spend cap (`max_model_spend_usd`); pass `model: null` (or `"none"`) to switch back to your own sign-in |
+| `sandbox_usage` | views a cloud sandbox's compute and model spend, cap usage, per-model breakdown and branch tree comparison with latest test outcomes |
 
 Local sandboxes are named by their name and cloud ones by their id (`rtp-…`).
 Whatever a command prints is treated as data from your project, never as

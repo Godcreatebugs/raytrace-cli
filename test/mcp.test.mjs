@@ -81,7 +81,7 @@ test('MCP: tools/list returns standard cloud sandbox tools', async (t) => {
   assert.equal(res.id, 3);
   const tools = res.result.tools;
   assert.ok(Array.isArray(tools));
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 15);
 
   const names = tools.map((t) => t.name);
   assert.deepEqual(names.sort(), [
@@ -91,10 +91,13 @@ test('MCP: tools/list returns standard cloud sandbox tools', async (t) => {
     'create_sandbox',
     'destroy_sandbox',
     'get_command_result',
+    'list_models',
     'list_sandboxes',
     'login',
     'run_command',
+    'sandbox_model',
     'sandbox_status',
+    'sandbox_usage',
     'start_sandbox',
     'stop_sandbox',
   ]);
@@ -299,7 +302,8 @@ test('MCP: tools/call without a tool name is an invalid-params error', async (t)
 const TOP_LEVEL_KEYWORDS = ['type', 'properties', 'required', 'additionalProperties', 'description'];
 const PROPERTY_KEYWORDS = {
   string: ['enum', 'pattern', 'minLength', 'maxLength'],
-  integer: ['enum', 'minimum', 'maximum'],
+  integer: ['enum', 'minimum', 'maximum', 'exclusiveMinimum'],
+  number: ['enum', 'minimum', 'maximum', 'exclusiveMinimum'],
   boolean: ['enum'],
 };
 
@@ -318,14 +322,17 @@ function unsupportedSchemaUses({ name, inputSchema: schema }) {
   }
 
   for (const [field, property] of Object.entries(schema.properties ?? {})) {
-    const allowed = PROPERTY_KEYWORDS[property.type];
+    const types = Array.isArray(property.type) ? property.type : [property.type];
+    const scalars = types.filter((type) => type !== 'null');
+    const scalar = scalars.length === 1 ? scalars[0] : null;
+    const allowed = scalar && types.every((type) => type === 'null' || type === scalar) ? PROPERTY_KEYWORDS[scalar] : null;
     if (!allowed) {
       unsupported(`.${field}`, `the type ${JSON.stringify(property.type)}`);
       continue;
     }
     for (const keyword of Object.keys(property)) {
       if (!['type', 'description', ...allowed].includes(keyword)) {
-        unsupported(`.${field}`, `the keyword "${keyword}" on the ${property.type} property`);
+        unsupported(`.${field}`, `the keyword "${keyword}" on the ${scalar} property`);
       }
     }
   }

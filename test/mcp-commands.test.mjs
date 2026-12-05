@@ -50,7 +50,7 @@ async function mcp(t, respond) {
 test('the command tools are listed with accurate hints, and the instructions send the agent to them, not to a terminal', async (t) => {
   const { rpc, init } = await mcp(t, () => [200, {}]);
   const tools = (await rpc('tools/list', {})).result.tools, byName = (name) => tools.find((x) => x.name === name);
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 15);
   assert.equal(byName('run_command').annotations.readOnlyHint, false);
   // A shell command can delete or overwrite anything in the sandbox: clients that ask before destructive tools must ask here.
   assert.equal(byName('run_command').annotations.destructiveHint, true);
