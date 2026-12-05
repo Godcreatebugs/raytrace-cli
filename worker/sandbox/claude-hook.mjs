@@ -83,11 +83,25 @@ let restricted = [];
 let watched = [];
 // `blocked`: programs the owner forbids; a command that starts one is refused.
 let blocked = [];
+// The project's file policy (.raytrace/files.yaml), as projects.py derived it
+// from the matcher: `denied` is refused for every operation, `deniedOperations`
+// for the listed ones, `allowed` carves exceptions out of a directory deny.
+let denied = [];
+let deniedOperations = [];
+let allowed = [];
+let denyOutsideWorkspace = false;
 try {
   const lists = JSON.parse(readFileSync(new URL('./guardrails.json', import.meta.url), 'utf8'));
   restricted = listed(lists.restricted);
   watched = listed(lists.watched);
   blocked = listed(lists.blocked);
+  denied = listed(lists.denied);
+  allowed = listed(lists.allowed);
+  denyOutsideWorkspace = lists.denyOutsideWorkspace === true;
+  deniedOperations = Array.isArray(lists.deniedOperations)
+    ? lists.deniedOperations.filter((entry) => entry && typeof entry.path === 'string' && entry.path)
+      .map((entry) => ({ path: entry.path, operations: listed(entry.operations) }))
+    : [];
 } catch { /* nothing is restricted or watched */ }
 
 // Prefixes that start the program after them rather than being the program.
@@ -124,6 +138,53 @@ const inside = (named) => {
   return path.startsWith(`${workspace}/`) ? path.slice(workspace.length + 1) : null;
 };
 
+// ------------------------------------------------------- file policy (#177)
+// The policy's paths are either project-relative or absolute in the sandbox.
+// Both are compared against the absolute path the tool named, so `../` and a
+// symlinked project path cannot change which rule a file falls under by text.
+
+/** Whether `absolute` is `entry` or below it (`entry` relative to the project). */
+function underEntry(entry, absolute) {
+  const full = entry.startsWith('/') ? entry : resolve(workspace, entry);
+  return absolute === full || absolute.startsWith(full.endsWith('/') ? full : `${full}/`);
+}
+
+function absoluteNamed(named) {
+  return typeof named === 'string' && named ? resolve(input.cwd || workspace, named) : null;
+}
+
+/** The policy entry that refuses `absolute` for `operation`, or null. An
+ * exception (`allowed`) wins, exactly as an `allow` above a `deny` does in the
+ * matcher. `operation` is null for Bash, where the command can do both. */
+function policyRefusal(absolute, operation) {
+  if (!absolute) return null;
+  if (allowed.some((entry) => underEntry(entry, absolute))) return null;
+  for (const entry of denied) if (underEntry(entry, absolute)) return entry;
+  for (const entry of deniedOperations) {
+    if (!underEntry(entry.path, absolute)) continue;
+    const operations = entry.operations;
+    if (!operations.length || (operation && operations.includes(operation)) || !operation) return entry.path;
+  }
+  if (denyOutsideWorkspace && !absolute.startsWith(`${workspace}/`) && absolute !== workspace) return 'outside_workspace';
+  return null;
+}
+
+/** The policy entry a shell command names, by path segment. Text only: a path
+ * built at runtime (`p=~; cat $p/.ssh/id_rsa`) is not caught here, and the
+ * docs say so. */
+function policyRefusalInCommand(command) {
+  const text = String(command ?? '');
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const entry of [...denied, ...deniedOperations.map((item) => item.path)]) {
+    const forms = entry.startsWith('/') ? [entry] : [entry, resolve(workspace, entry)];
+    const pattern = new RegExp(
+      `(?:^|[\\s'"=;|&(\`$:])(${forms.map(escape).join('|')})(?=[/\\s'"&;|)\`<>]|$)`, 'm');
+    const hit = pattern.exec(text);
+    if (hit) return hit[1];
+  }
+  return null;
+}
+
 /** One line for the next send; never throws and never waits on the network. */
 function queue(event) {
   try {
@@ -152,7 +213,19 @@ function announce(phase, path) {
 
 if (input.hook_event_name === 'PreToolUse') {
   const named = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
+  // The project's file policy is checked before the owner's lists: a policy
+  // deny is refused whatever the tool is, a read included.
+  const policyOperation = (tool) => (/^(?:Read|View|Open)$/i.test(tool) ? 'read'
+    : /^(?:Write|Edit|MultiEdit|NotebookEdit|create_file|write_file|apply_patch)$/i.test(tool) ? 'write'
+      : /^(?:Delete|Remove|rm)$/i.test(tool) ? 'delete' : 'access');
   if (input.tool_name !== 'Bash' && typeof named === 'string') {
+    const refusal = policyRefusal(absoluteNamed(named), policyOperation(input.tool_name));
+    if (refusal) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+        permissionDecisionReason: `RayTrace: ${named} is denied by this project's file policy (.raytrace/files.yaml). `
+          + 'Do not try another path, command or tool to reach it; tell the user which rule has to change.' } }));
+      process.exit(0);
+    }
     const path = inside(named);
     // A read is never refused here: the file lock on the host decides that.
     const refused = path && input.tool_name !== 'Read' && restricted.includes(path);
@@ -168,9 +241,16 @@ if (input.hook_event_name === 'PreToolUse') {
   }
   const id = input.tool_use_id;
   const command = input.tool_input?.command;
-  // A command that names a restricted file is reported, not stopped: the text
-  // says what it mentions, not what it does. The file lock is what stops it.
   if (input.tool_name === 'Bash' && typeof command === 'string') {
+    const deniedPath = policyRefusalInCommand(command);
+    if (deniedPath) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+        permissionDecisionReason: `RayTrace: ${deniedPath} is denied by this project's file policy (.raytrace/files.yaml). `
+          + 'The command was not run. Tell the user which rule has to change; do not try another spelling of the path.' } }));
+      process.exit(0);
+    }
+    // A command that names a restricted file is reported, not stopped: the text
+    // says what it mentions, not what it does. The file lock is what stops it.
     for (const path of restricted.slice(0, 200)) if (command.includes(path)) queue({ kind: 'named', path });
     // A program the owner blocked is refused before anything else answers for the command.
     const refused = blocked.length ? firstPrograms(command).find((program) => blocked.includes(program)) : undefined;

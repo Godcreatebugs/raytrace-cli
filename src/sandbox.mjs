@@ -20,6 +20,7 @@ import { api, call, ApiError, unreachable } from './api.mjs';
 import { betaEnds, betaStatus, formatCreditDeadline } from './beta.mjs';
 import { ask, confirm, interactive } from './prompt.mjs';
 import * as local from './local-sandbox.mjs';
+import { applyPolicyToFiles } from './file-policy-enforce.mjs';
 import { AGENTS } from './agents.mjs';
 import { ACCOUNT_URL, connectScript, githubRepo, localRepo, pushPrefix } from './github.mjs';
 
@@ -172,6 +173,21 @@ export function listProject(root) {
   const project = projectFiles(root);
   if (!project.files.length) throw new Error('Nothing to upload.');
   return project;
+}
+
+/** Drops the files a `.raytrace/files.yaml` deny rule covers, before packing.
+ * A policy that cannot be read stops the create: a sandbox that silently
+ * ignores its project's rules is worse than one that is not made. */
+export function policyProject(root, project) {
+  const applied = applyPolicyToFiles({ projectRoot: root, files: project.files });
+  if (!applied.excluded.length) return project;
+  let dropped = 0;
+  for (const file of applied.excluded) {
+    try { dropped += lstatSync(join(root, file)).size; } catch { /* gone since listing */ }
+  }
+  const shown = applied.excluded.slice(0, 8).join(', ');
+  say(`${applied.excluded.length} file(s) not packed, denied by .raytrace/files.yaml: ${shown}${applied.excluded.length > 8 ? ', ...' : ''}`);
+  return { ...project, files: applied.files, total: Math.max(0, project.total - dropped), excludedByPolicy: applied.excluded };
 }
 
 /** Pack listed files into the gzip archive a sandbox is created from. */
@@ -556,7 +572,7 @@ export async function create(flags) {
   // What the machine lacks is said before the project is read, and Lima fetched if agreed.
   const localName = flags.local ? local.sandboxName(flags, root) : null;
   if (flags.local) await local.preflight(flags, { confirm, interactive });
-  const project = root ? listProject(root) : null;
+  const project = root ? policyProject(root, listProject(root)) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
   if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) });
 
