@@ -18,6 +18,7 @@ export const MARKER = '<!-- raytrace-report -->';
 const DASHBOARD = process.env.RAYTRACE_DASHBOARD_URL || 'https://app.raytracer.si';
 const MAX_COMMANDS = 30;
 const MAX_FILES = 40;
+const MAX_VIOLATIONS = 40;
 const COMMAND_CHARS = 120;
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 
@@ -32,8 +33,21 @@ const SECRETS = [
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
   /\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}=*/g,
+  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe secret and restricted keys
+  /\bwhsec_[A-Za-z0-9]{16,}/g, // Stripe webhook signing secret
+  /\bAIza[0-9A-Za-z_-]{35}/g, // Google API key
+  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g, // Slack webhook URL
+  /\bglpat-[A-Za-z0-9_-]{20,}/g, // GitLab personal access token
+  /\bnpm_[A-Za-z0-9]{36}\b/g, // npm access token
+  /\bhf_[A-Za-z0-9]{30,}\b/g, // Hugging Face token
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
 ];
 const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*["']?)(?!\[REDACTED\])[^\s"'&]{8,}/gi;
+// The same names as a command-line flag with a space: `--token VALUE`. A
+// `$VAR` or `${VAR}` is a reference, not a secret, so it stays readable.
+const FLAG_SECRET = /(--?(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd)\s+["']?)(?!\[REDACTED\]|\$|-|[./~])[^\s"'&]{8,}/gi;
+// A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
+const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED\]|\$)[^\s@/]+(?=@)/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
@@ -41,6 +55,8 @@ export function redactSecrets(text) {
   let out = String(text ?? '');
   for (const pattern of SECRETS) out = out.replace(pattern, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  out = out.replace(FLAG_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  out = out.replace(URL_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   return { text: out, count };
 }
 
@@ -69,14 +85,33 @@ export function summarize(trace) {
     }
     if (c.kind === 'file' && WRITE_TOOLS.has(c.name) && typeof c.proposed === 'string' && !files.has(c.proposed)) files.set(c.proposed, { status: null });
   }
+  const fileViolations = [];
+  const seenViolations = new Set();
+  for (const c of calls) {
+    for (const violation of c.file_violations ?? []) {
+      if (!violation || (violation.action !== 'warn' && violation.action !== 'deny')) continue;
+      const key = `${violation.action}\0${violation.canonical_path ?? violation.path}\0${violation.rule ?? ''}`;
+      if (seenViolations.has(key)) continue;
+      seenViolations.add(key);
+      fileViolations.push({ ...violation, call: c.name ?? null });
+    }
+  }
   let cost = null;
   for (const r of trace.requests ?? []) if (r.cost != null) cost = (cost ?? 0) + r.cost;
-  return { commands, failed: commands.filter((c) => c.failed).length, files: [...files].map(([path, info]) => ({ path, ...info })), cost };
+  return {
+    commands,
+    failed: commands.filter((c) => c.failed).length,
+    files: [...files].map(([path, info]) => ({ path, ...info })),
+    fileViolations,
+    policyWarnings: fileViolations.filter((v) => v.action === 'warn').length,
+    policyDenies: fileViolations.filter((v) => v.action === 'deny').length,
+    cost,
+  };
 }
 
 /** The comment's Markdown, secrets already removed. `link`: {url, expires} or null. */
 export function formatReport(trace, { link = null, linkNote = null } = {}) {
-  const { commands, failed, files, cost } = summarize(trace);
+  const { commands, failed, files, fileViolations, policyWarnings, policyDenies, cost } = summarize(trace);
   const lines = [MARKER, '### RayTrace run report', ''];
   lines.push(`**Status:** ${trace.status ?? 'unknown'} · **Model:** ${trace.model ?? 'unknown'} · **Cost:** ${cost != null ? `$${cost.toFixed(4)}` : 'unknown'}`);
   lines.push(`**Commands:** ${commands.length} · **Failed:** ${failed} · **Files changed:** ${files.length}`);
@@ -98,6 +133,21 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     if (files.length > MAX_FILES) lines.push(`- …and ${files.length - MAX_FILES} more`);
     lines.push('', '</details>', '');
   }
+  if (fileViolations.length) {
+    const counts = [
+      policyWarnings ? `${policyWarnings} warning${policyWarnings === 1 ? '' : 's'}` : '',
+      policyDenies ? `${policyDenies} denied` : '',
+    ].filter(Boolean).join(' · ');
+    lines.push(`**File policy:** ${counts}`, '');
+    lines.push(`<details><summary>File access violations (${fileViolations.length})</summary>`, '');
+    for (const violation of fileViolations.slice(0, MAX_VIOLATIONS)) {
+      const rule = violation.rule ? ` — matched ${cell(oneLine(violation.rule, 120))}` : '';
+      const operation = violation.operation ? ` (${oneLine(violation.operation, 20)})` : '';
+      lines.push(`- ${violation.action === 'deny' ? '⛔' : '⚠'} ${violation.action} ${cell(oneLine(violation.path, 200))}${operation}${rule}`);
+    }
+    if (fileViolations.length > MAX_VIOLATIONS) lines.push(`- …and ${fileViolations.length - MAX_VIOLATIONS} more`);
+    lines.push('', '</details>', '');
+  }
   if (link) {
     const expires = link.expires ? ` (the link expires ${new Date(link.expires * 1000).toISOString().replace('T', ' ').slice(0, 16)} UTC)` : '';
     lines.push(`[Open this run in RayTrace](${link.url})${expires}`, '');
@@ -111,9 +161,15 @@ async function localTrace(traceId) {
   if (!existsSync(paths.database)) return null;
   const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
   const { readTraces } = await import('../proxy/trace-view.mjs');
+  const { loadFilePolicy } = await import('./file-policy.mjs');
+  let filePolicy = null;
+  try { filePolicy = loadFilePolicy({ projectRoot: process.cwd() }); } catch { filePolicy = null; }
   const store = openEvidenceStore(paths.database, { readOnly: true });
   try {
-    return (await readTraces(store, { turnId: traceId, includeHistory: true, evidence: true })).find((t) => t.id === traceId) ?? null;
+    return (await readTraces(store, {
+      turnId: traceId, includeHistory: true, evidence: true,
+      filePolicy, workspaceRoot: '/workspace', homeDir: '/home/node',
+    })).find((t) => t.id === traceId) ?? null;
   } finally { store.close(); }
 }
 

@@ -1,0 +1,58 @@
+# Issue claims for the internship challenge (CONTRIBUTING.md, "Claiming work";
+# settings in .github/claims.json, script in .github/scripts/claims.mjs).
+#
+#   /claim and /unclaim comments on an issue assign and unassign the commenter.
+#   The hourly run drops claims with no linked pull request after 24 hours.
+#
+# Runs the script from the default branch and reads the event payload and the
+# API only: it never checks out or runs a pull request's code. The token can
+# write issues (assignees and comments) and nothing else.
+name: Claims
+
+on:
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  command:
+    # Issue comments only (not pull request comments), and only ones that
+    # mention a command, so ordinary comments don't start a runner.
+    if: >-
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      (contains(github.event.comment.body, '/claim') || contains(github.event.comment.body, '/unclaim'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node .github/scripts/claims.mjs comment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  expire:
+    if: github.event_name != 'issue_comment'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: claims-expire
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node .github/scripts/claims.mjs expire
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -10,10 +10,12 @@ Closes #<!-- issue number, or write "Part of #N" if it does only part of a featu
 Internship challenge: every PR must claim points, or it will be closed without review.
 Scoring: CONTRIBUTING.md#internship-challenge- · Wanted features: https://github.com/RayTrace-Inc/RayTrace/issues?q=is%3Aissue+is%3Aopen+label%3Awanted
 A maintainer confirms the final points with a points:N label before merging.
+Claim the issue first: comment /claim on it (up to 3 people, 24h to open a PR; only the best PR earns points).
+Standalone test-only PRs earn 0 points and are against the rules. Reply to requested changes within 24 hours, or the PR is closed.
 -->
 
 **Points claimed:** <!-- e.g. 5 -->
-**Why:** <!-- e.g. "Closes wanted issue #172 (egress firewall)", "Part of #174: the JSONL schema", "Fixes bug #40" or "Docs fix" -->
+**Why:** <!-- e.g. "Closes feature #172 (egress firewall)", "Part of #174: the JSONL schema", "Fixes reported bug #40" (1), "Found and fixed an unreported bug: <what broke>" (2) or "Docs fix" (1) -->
 
 ## Testing
 

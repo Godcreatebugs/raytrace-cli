@@ -62,7 +62,7 @@ export function PromptsView({ traces, loaded = true, box = '', onBox, selectedId
           <button type="button" className="rt-prompt-row" aria-expanded={open} onClick={() => onSelect(open ? '' : trace.id)}>
             <time dateTime={trace.startedAt}>{new Date(trace.startedAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time>
             <strong><span className={`rt-where w-${place.where}`} title={place.forkable ? 'Ran in the sandbox: can be forked in the Playground' : place.reason ?? undefined}>{place.label}</span>{firstLine(trace.title)}</strong>
-            <small>{trace.model} · {calls} tool call{calls === 1 ? '' : 's'} · {money(cost, trace.requests?.some((r) => r.costEstimated))}</small>
+            <small>{trace.model} · {calls} tool call{calls === 1 ? '' : 's'} · {money(cost, trace.requests?.some((r) => r.costEstimated))}{trace.redactions ? <> · <span title="Secrets found in this prompt's recorded requests were masked before they were stored">{trace.redactions} secret{trace.redactions === 1 ? '' : 's'} redacted</span></> : null}</small>
           </button>
           {open && <div className="rt-prompt-detail">
             <CaptureHealthStatus health={trace.captureHealth}/><h3>Prompt</h3>

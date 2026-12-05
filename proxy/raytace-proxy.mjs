@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { requestMetrics } from './request-metrics.mjs';
 import { redact, parseSseResponse } from './capture.mjs';
+import { normalizeChatCompletion } from './chat-completions.mjs';
 import { trustedOrigin as originAllowed, trustedRequest, hasToken, hasSession, sessionFor, sessionCookie, viewerTokenFor } from './request-policy.mjs';
 import { ensureToken } from './local-token.mjs';
 /** Local API recorder. Point a compatible client at http://127.0.0.1:8797. */
@@ -27,8 +28,10 @@ import { startGvisorForwarder } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
+import { redactionSettings } from './redact.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
+import { loadFilePolicy } from '../src/file-policy.mjs';
 import { typesafeConfig, systemOne } from './typesafe.mjs';
 import { promptContext, contextItemText, contextSummaryRequest, parseContextSummary } from './prompt-context.mjs';
 import { recapOutline, recapRequest, recapText, parseRecap, DEFAULT_OBSERVER } from './run-recap.mjs';
@@ -75,7 +78,11 @@ const jobs = new Map();
 const jobControllers = new Map();
 const dbFile = process.env.RAYTACE_DB || join(dirname(store), 'evidence.db');
 const archiveJsonl = process.env.RAYTACE_ARCHIVE_JSONL === '1';
-const db = openEvidenceStore(dbFile);
+// Secrets in prompts, tool calls and commands are masked before they are
+// stored (redact.mjs); RAYTACE_REDACT=off turns that off for local debugging.
+const redaction = redactionSettings(process.env);
+for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
+const db = openEvidenceStore(dbFile, { redaction: redaction.options });
 const allowedOrigins = new Set((process.env.RAYTACE_UI_ORIGINS || '').split(',').filter(Boolean));
 const trustedOrigin = (origin) => originAllowed(origin, allowedOrigins);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -159,10 +166,40 @@ async function persistExperiment(job) { db.saveExperiment(redact(omitToolChunkId
 // behind it changed (db.dataVersion), and one build serves every caller.
 // The body is serialized once per version too, and its version is its ETag,
 // so a poll with nothing new is answered 304 without sending anything.
+/** The policy file lives in the project on this machine, while recorded paths
+ * are sandbox paths (`/workspace`). Resolve both sides for the trace view.
+ * The proxy's own cwd is ~/.raytrace, so it must never be the default. */
+function sandboxPolicyResolver() {
+  let boxes = null;
+  const policies = new Map();
+  const load = (root) => {
+    if (policies.has(root)) return policies.get(root);
+    try {
+      const policy = loadFilePolicy({ projectRoot: root });
+      policies.set(root, policy);
+      return policy;
+    } catch {
+      policies.set(root, null);
+      return null;
+    }
+  };
+  return (sandboxId) => {
+    if (!sandboxId) return null;
+    if (boxes === null) {
+      try { boxes = JSON.parse(readFileSync(join(dataDir, 'sandboxes.json'), 'utf8')); }
+      catch { boxes = {}; }
+    }
+    const box = boxes[sandboxId];
+    if (!box?.root) return null;
+    const policy = load(box.root);
+    return policy ? { policy, workspaceRoot: '/workspace', homeDir: '/home/node' } : null;
+  };
+}
+
 /** The trace view over this proxy's store; a replay is offered for exchanges
  * still held in memory (liveExchanges). */
 function readTraces(includeHistory = false, { evidence = true, turnId = null } = {}) {
-  return traceView(db, { includeHistory, evidence, turnId, replayReason: (spanId) => {
+  return traceView(db, { includeHistory, evidence, turnId, policyForSandbox: sandboxPolicyResolver(), replayReason: (spanId) => {
     const live = liveExchanges.get(spanId);
     return live ? replayEligibility(live) : undefined;
   } });
@@ -1001,6 +1038,7 @@ const server = createServer(async (req, res) => {
       if (contentType.includes('application/json')) try { responsePayload = JSON.parse(responseBody); } catch { /* record hash */ }
       else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
     }
+    if (req.url === '/v1/chat/completions') responsePayload = normalizeChatCompletion(responsePayload);
     const replayHeaders = routed.headers;
     if (requestPayload && responsePayload && req.url.endsWith('/responses') && response.ok) {
       liveExchanges.set(spanId, { payload: requestPayload, response: responsePayload, provider: selectedProvider, route: req.url, upstreamUrl: routed.url, headers: replayHeaders });

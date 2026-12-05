@@ -6,6 +6,7 @@ import { readTraces } from '../proxy/trace-view.mjs';
 import { formatTraceHtml } from './export-html.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
+import { redactionSettings, redactValue } from '../proxy/redact.mjs';
 
 const VERSION = '1.0.0';
 export const FORMATS = ['markdown', 'json', 'html', 'otlp'];
@@ -168,7 +169,14 @@ export function formatTraceMarkdown(trace) {
   return lines.join('\n');
 }
 
-export async function exportCommand(traceId, { format = 'markdown', output = null } = {}) {
+/** One short hint line listing the export formats other than `format`. */
+export function formatHint(format = 'markdown') {
+  const cleanFormat = format?.toLowerCase() ?? 'markdown';
+  const others = FORMATS.filter((f) => f !== cleanFormat);
+  return `Other formats: --format ${others.join('|')}`;
+}
+
+export async function exportCommand(traceId, { format = 'markdown', output = null } = {}, deps = {}) {
   if (!traceId || !traceId.trim()) {
     throw new Error('Trace ID is required. Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]');
   }
@@ -196,10 +204,21 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
     throw new Error(`Trace not found: ${cleanId}`);
   }
 
+  // New traces are masked when they're saved. This second pass covers traces
+  // recorded before that (or with masking off at the time), so an export never
+  // leaks a secret. Same settings as recording: RAYTACE_REDACT=off skips it.
+  const redaction = redactionSettings(process.env);
+  for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
+  trace = redactValue(trace, redaction.options).value;
+
   const content = cleanFormat === 'json' ? formatTraceJson(trace)
     : cleanFormat === 'html' ? formatTraceHtml(trace)
       : cleanFormat === 'otlp' ? formatTraceOtlp(trace)
       : formatTraceMarkdown(trace);
+
+  const stdout = deps.stdout ?? process.stdout;
+  const printHint = deps.hint ?? (deps.stderr ? (line) => deps.stderr.write(`${line}\n`) : console.error);
+  const log = deps.log ?? console.log;
 
   if (output) {
     const outPath = resolve(output);
@@ -212,10 +231,12 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
       throw error;
     }
     if (cleanFormat === 'otlp' && process.env.RAYTRACE_OTLP_ENDPOINT) await sendOtlp(content, process.env.RAYTRACE_OTLP_ENDPOINT);
+    printHint(formatHint(cleanFormat));
     return content;
   }
 
   if (cleanFormat === 'otlp' && process.env.RAYTRACE_OTLP_ENDPOINT) await sendOtlp(content, process.env.RAYTRACE_OTLP_ENDPOINT);
-  console.log(content);
+  log(content);
+  if (stdout?.isTTY) printHint(formatHint(cleanFormat));
   return content;
 }

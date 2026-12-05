@@ -27,7 +27,7 @@ English | [中文](README.zh-CN.md)
   <a href="docs/mcp.md">MCP</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="https://discord.gg/k7VWV5Gac9">Discord</a> ·
-  <a href="https://github.com/Godcreatebugs/raytrace-cli/issues">Report an issue</a>
+  <a href="https://github.com/RayTrace-Inc/RayTrace/issues">Report an issue</a>
 </p>
 
 <p align="center">
@@ -406,6 +406,7 @@ Other known limits:
 ## Command reference, troubleshooting, uninstall
 
 - [Command reference](docs/commands.md)
+- [File access policy (`.raytrace/files.yaml`)](docs/file-policy.md)
 - [Troubleshooting and uninstall](docs/troubleshooting.md)
 - [Set up in your editor (MCP)](docs/mcp.md)
 - [Dashboard](docs/dashboard.md)

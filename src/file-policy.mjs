@@ -1,0 +1,939 @@
+/**
+ * File access policy (`.raytrace/files.yaml`), issue #177.
+ *
+ * This module is the shared, dependency-free core for the policy format and
+ * the canonical matcher. It is deliberately warn-only in this slice: a match
+ * returns `allow`, `warn`, or `deny`, and callers decide whether they can
+ * enforce it. The dashboard and `raytrace report` use it to report recorded
+ * file operations; no mount, hook, or sandbox behaviour is changed here.
+ *
+ * A policy is ordered. The first matching rule wins, so a narrow `allow` can
+ * sit above a broad `deny`. Built-in defaults are evaluated after user rules
+ * (unless `use_defaults: false`), then `outside_workspace`, then
+ * `default_action`.
+ *
+ * Paths are canonicalized before matching: `~` / `$HOME` expansion, `.` / `..`
+ * resolution, and symlink resolution (including a dangling symlink or a
+ * symlink whose target does not exist yet) so traversal tricks cannot slip
+ * past a rule.
+ */
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
+
+export const VALID_ACTIONS = new Set(['allow', 'warn', 'deny']);
+export const VALID_OPERATIONS = new Set(['read', 'write', 'delete', 'execute', 'access']);
+
+const DEFAULT_OUTSIDE_ACTION = 'warn';
+const DEFAULT_ACTION = 'allow';
+const MAX_GLOB_EXPANSIONS = 64;
+const MAX_VIOLATIONS = 50;
+const GLOB_CACHE_LIMIT = 500;
+
+/** Built-in rules. User rules are evaluated first, so a project can allow a
+ * template such as an .env.example file above the default .env warning. */
+export const DEFAULT_RULES = Object.freeze([
+  {
+    pattern: '~/.ssh/**',
+    action: 'deny',
+    source: 'default',
+    reason: 'SSH keys and configuration are denied by default',
+  },
+  {
+    pattern: '~/.aws/**',
+    action: 'deny',
+    source: 'default',
+    reason: 'AWS credentials and configuration are denied by default',
+  },
+  {
+    pattern: '**/.env*',
+    action: 'warn',
+    source: 'default',
+    reason: 'Environment files can hold secrets',
+  },
+]);
+
+export class FilePolicyError extends Error {
+  constructor(message, options = undefined) {
+    super(message, options);
+    this.name = 'FilePolicyError';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Small YAML subset
+//
+// The policy file is intentionally simple: top-level scalars, a `rules` list
+// of maps, quoted or plain scalars, inline arrays, comments. A full YAML
+// implementation would be a dependency for no benefit, and a strict parser
+// catches a typo instead of silently ignoring a rule.
+// ---------------------------------------------------------------------------
+
+function stripComment(text) {
+  let quote = null;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (char === "'" && text[index + 1] === "'") { index += 1; continue; }
+      if (char === "'") quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === '#' && (index === 0 || /\s/.test(text[index - 1]))) return text.slice(0, index);
+  }
+  return text;
+}
+
+function splitKeyValue(text) {
+  let quote = null;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (char === "'" && text[index + 1] === "'") { index += 1; continue; }
+      if (char === "'") quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === ':') return [text.slice(0, index).trim(), text.slice(index + 1).trim()];
+  }
+  return null;
+}
+
+function unquote(text) {
+  const value = String(text ?? '').trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return value.slice(1, -1).replace(/\\(["\\nrt])/g, (_, escaped) => (
+      escaped === 'n' ? '\n' : escaped === 'r' ? '\r' : escaped === 't' ? '\t' : escaped
+    ));
+  }
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1).replace(/''/g, "'");
+  }
+  return value;
+}
+
+function splitInlineList(text) {
+  const body = text.slice(1, -1).trim();
+  if (!body) return [];
+  const parts = [];
+  let quote = null;
+  let escaped = false;
+  let start = 0;
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (char === "'" && body[index + 1] === "'") { index += 1; continue; }
+      if (char === "'") quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === ',') { parts.push(body.slice(start, index).trim()); start = index + 1; }
+  }
+  parts.push(body.slice(start).trim());
+  return parts.filter(Boolean).map(unquote);
+}
+
+function parseScalar(text) {
+  const value = String(text ?? '').trim();
+  if (!value) return null;
+  if (value.startsWith('[') && value.endsWith(']')) return splitInlineList(value);
+  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) return unquote(value);
+  if (/^(?:true|false)$/i.test(value)) return value.toLowerCase() === 'true';
+  if (/^(?:null|~)$/i.test(value)) return null;
+  if (/^-?\d+$/.test(value)) return Number(value);
+  return value;
+}
+
+function tokenizePolicyYaml(text) {
+  const lines = [];
+  String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/).forEach((raw, index) => {
+    if (!raw.trim() || raw.trimStart().startsWith('#')) return;
+    if (/^\s*\t/.test(raw)) throw new FilePolicyError(`Tabs are not supported for indentation (line ${index + 1}).`);
+    const withoutComment = stripComment(raw).replace(/\s+$/, '');
+    if (!withoutComment.trim()) return;
+    const indent = withoutComment.match(/^ */)[0].length;
+    lines.push({ indent, text: withoutComment.slice(indent), lineNo: index + 1 });
+  });
+  return lines;
+}
+
+function parsePolicyDocument(text) {
+  const lines = tokenizePolicyYaml(text);
+  if (!lines.length) return {};
+  const baseIndent = lines[0].indent;
+  const doc = {};
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index];
+    if (line.indent !== baseIndent) {
+      throw new FilePolicyError(`Unexpected indentation on line ${line.lineNo}.`);
+    }
+    if (line.text.startsWith('-')) {
+      throw new FilePolicyError(`A list item is only allowed under "rules" (line ${line.lineNo}).`);
+    }
+    const pair = splitKeyValue(line.text);
+    if (!pair) throw new FilePolicyError(`Expected "key: value" on line ${line.lineNo}.`);
+    const [rawKey, rawValue] = pair;
+    const key = unquote(rawKey);
+    if (Object.hasOwn(doc, key)) throw new FilePolicyError(`Duplicate key "${key}" on line ${line.lineNo}.`);
+    if (key === 'rules') {
+      if (rawValue && rawValue !== '[]') {
+        throw new FilePolicyError(`"rules" must be a block list or [] (line ${line.lineNo}).`);
+      }
+      if (rawValue === '[]') { doc.rules = []; index += 1; continue; }
+      const [rules, next] = parseRules(lines, index + 1, baseIndent);
+      doc.rules = rules;
+      index = next;
+      continue;
+    }
+    if (!rawValue) throw new FilePolicyError(`"${key}" needs a value on line ${line.lineNo}.`);
+    doc[key] = parseScalar(rawValue);
+    index += 1;
+  }
+  return doc;
+}
+
+function parseRules(lines, start, baseIndent) {
+  const rules = [];
+  let index = start;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (line.indent <= baseIndent) break;
+    if (!line.text.startsWith('-')) {
+      throw new FilePolicyError(`Expected a "-" rule on line ${line.lineNo}.`);
+    }
+    const itemIndent = line.indent;
+    const first = line.text.slice(1).trim();
+    const rule = {};
+    if (first) {
+      if (first.startsWith('{')) {
+        throw new FilePolicyError(`Inline rule maps are not supported (line ${line.lineNo}); use one key per line.`);
+      }
+      const pair = splitKeyValue(first);
+      if (!pair) throw new FilePolicyError(`Expected "key: value" after "-" on line ${line.lineNo}.`);
+      rule[unquote(pair[0])] = parseScalar(pair[1]);
+    }
+    index += 1;
+    while (index < lines.length) {
+      const next = lines[index];
+      if (next.indent <= itemIndent) break;
+      if (next.text.startsWith('-')) break;
+      const pair = splitKeyValue(next.text);
+      if (!pair) throw new FilePolicyError(`Expected "key: value" on line ${next.lineNo}.`);
+      const key = unquote(pair[0]);
+      if (Object.hasOwn(rule, key)) throw new FilePolicyError(`Duplicate rule key "${key}" on line ${next.lineNo}.`);
+      rule[key] = parseScalar(pair[1]);
+      index += 1;
+    }
+    rules.push(rule);
+  }
+  return [rules, index];
+}
+
+function normalizeOperation(value) {
+  const op = String(value ?? '').trim().toLowerCase();
+  if (!op) return null;
+  if (op === 'all' || op === 'any') return 'access';
+  const aliases = {
+    read: 'read', open: 'read', view: 'read', cat: 'read', load: 'read',
+    write: 'write', edit: 'write', create: 'write', modify: 'write', rename: 'write', move: 'write',
+    chmod: 'write', chown: 'write', truncate: 'write',
+    delete: 'delete', remove: 'delete', rm: 'delete', unlink: 'delete', rmdir: 'delete',
+    execute: 'execute', exec: 'execute', run: 'execute',
+    access: 'access', stat: 'access', list: 'access', metadata: 'access',
+  };
+  const normalized = aliases[op];
+  if (!normalized) throw new FilePolicyError(`Unknown operation "${value}". Use read, write, delete, execute, or access.`);
+  return normalized;
+}
+
+function normalizeOperations(value, ruleNumber) {
+  if (value === undefined || value === null || value === '') return null;
+  const list = Array.isArray(value) ? value : String(value).split(',');
+  const normalized = list.map((item) => normalizeOperation(item)).filter(Boolean);
+  if (!normalized.length) throw new FilePolicyError(`Rule #${ruleNumber} has an empty "operations" list.`);
+  return [...new Set(normalized)];
+}
+
+function normalizeAction(value, field) {
+  const action = String(value ?? '').trim().toLowerCase();
+  if (!VALID_ACTIONS.has(action)) throw new FilePolicyError(`Invalid ${field} action "${value}". Expected allow, warn, or deny.`);
+  return action;
+}
+
+function normalizeRule(raw, index) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FilePolicyError(`Rule #${index + 1} must be a map with a pattern and an action.`);
+  }
+  const allowed = new Set(['pattern', 'glob', 'action', 'operations', 'reason']);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new FilePolicyError(`Unknown rule key "${key}" in rule #${index + 1}.`);
+  }
+  const pattern = raw.pattern ?? raw.glob;
+  if (typeof pattern !== 'string' || !pattern.trim()) {
+    throw new FilePolicyError(`Rule #${index + 1} needs a non-empty "pattern".`);
+  }
+  if (typeof raw.action !== 'string' || !raw.action.trim()) {
+    throw new FilePolicyError(`Rule #${index + 1} (${pattern}) needs an "action".`);
+  }
+  const reason = raw.reason == null || raw.reason === '' ? null : String(raw.reason);
+  return {
+    pattern: pattern.trim(),
+    action: normalizeAction(raw.action, `rule #${index + 1}`),
+    operations: normalizeOperations(raw.operations, index + 1),
+    reason,
+    source: 'user',
+  };
+}
+
+function defaultPolicy({ policyPath = null, source = 'default' } = {}) {
+  return {
+    version: 1,
+    defaultAction: DEFAULT_ACTION,
+    outsideWorkspaceAction: DEFAULT_OUTSIDE_ACTION,
+    useDefaults: true,
+    rules: [],
+    defaults: DEFAULT_RULES,
+    policyPath,
+    source,
+  };
+}
+
+/** Parses `.raytrace/files.yaml` text. An empty file is a valid policy with
+ * defaults only. Throws FilePolicyError with a line number on bad input. */
+export function parseFilePolicy(text, { policyPath = null } = {}) {
+  const doc = parsePolicyDocument(text);
+  const allowed = new Set(['version', 'default_action', 'outside_workspace', 'use_defaults', 'rules']);
+  for (const key of Object.keys(doc)) {
+    if (!allowed.has(key)) throw new FilePolicyError(`Unknown policy key "${key}".`);
+  }
+  if (doc.version !== undefined && doc.version !== 1) {
+    throw new FilePolicyError(`Unsupported policy version "${doc.version}". This build understands version 1.`);
+  }
+  if (doc.default_action !== undefined && !VALID_ACTIONS.has(String(doc.default_action).toLowerCase())) {
+    throw new FilePolicyError(`Invalid default_action "${doc.default_action}". Expected allow, warn, or deny.`);
+  }
+  if (doc.outside_workspace !== undefined && !VALID_ACTIONS.has(String(doc.outside_workspace).toLowerCase())) {
+    throw new FilePolicyError(`Invalid outside_workspace "${doc.outside_workspace}". Expected allow, warn, or deny.`);
+  }
+  if (doc.use_defaults !== undefined && typeof doc.use_defaults !== 'boolean') {
+    throw new FilePolicyError('"use_defaults" must be true or false.');
+  }
+  if (doc.rules !== undefined && !Array.isArray(doc.rules)) {
+    throw new FilePolicyError('"rules" must be a list.');
+  }
+  const rules = (doc.rules ?? []).map((rule, index) => normalizeRule(rule, index));
+  return {
+    version: 1,
+    defaultAction: doc.default_action === undefined ? DEFAULT_ACTION : String(doc.default_action).toLowerCase(),
+    outsideWorkspaceAction: doc.outside_workspace === undefined ? DEFAULT_OUTSIDE_ACTION : String(doc.outside_workspace).toLowerCase(),
+    useDefaults: doc.use_defaults !== false,
+    rules,
+    defaults: DEFAULT_RULES,
+    policyPath,
+    source: policyPath ? 'file' : 'default',
+  };
+}
+
+/** Discovery order: explicit path, RAYTRACE_FILES_POLICY, `.raytrace/files.yaml`,
+ * `.raytrace/files.yml`, then built-in defaults. */
+export function loadFilePolicy({ policyPath = null, projectRoot = process.cwd(), env = process.env } = {}) {
+  const root = resolve(projectRoot || process.cwd());
+  const explicit = policyPath || env?.RAYTRACE_FILES_POLICY || null;
+  if (explicit) {
+    const file = isAbsolute(explicit) ? explicit : resolve(root, explicit);
+    if (!existsSync(file)) throw new FilePolicyError(`File access policy not found: ${file}`);
+    try {
+      return parseFilePolicy(readFileSync(file, 'utf8'), { policyPath: file });
+    } catch (error) {
+      if (error instanceof FilePolicyError) throw new FilePolicyError(`${file}: ${error.message}`, { cause: error });
+      throw error;
+    }
+  }
+  for (const name of ['files.yaml', 'files.yml']) {
+    const file = join(root, '.raytrace', name);
+    if (!existsSync(file)) continue;
+    try {
+      return parseFilePolicy(readFileSync(file, 'utf8'), { policyPath: file });
+    } catch (error) {
+      if (error instanceof FilePolicyError) throw new FilePolicyError(`${file}: ${error.message}`, { cause: error });
+      throw error;
+    }
+  }
+  return defaultPolicy();
+}
+
+// ---------------------------------------------------------------------------
+// Canonical paths and globs
+// ---------------------------------------------------------------------------
+
+const toPosix = (value) => String(value ?? '').replace(/\\/g, '/');
+
+function expandHomeTokens(value, homeDir) {
+  const home = homeDir || process.env.HOME || homedir();
+  if (!home) return String(value ?? '');
+  let out = String(value ?? '');
+  out = out.replace(/\$\{HOME\}|\$HOME/g, home);
+  if (out === '~') out = home;
+  else if (out.startsWith('~/') || out.startsWith('~\\')) out = join(home, out.slice(2));
+  return out;
+}
+
+function isAbsoluteLike(value) {
+  return isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value);
+}
+
+function resolveDangling(pathValue) {
+  // `realpathSync` fails for a path whose last segment is a dangling symlink.
+  // Resolve that link by hand, then canonicalize its target, so a symlink to
+  // a not-yet-created secret still lands where the rule expects it.
+  let current = pathValue;
+  const seen = new Set();
+  for (let depth = 0; depth < 40; depth += 1) {
+    if (seen.has(current)) return current;
+    seen.add(current);
+    try {
+      const info = lstatSync(current);
+      if (!info.isSymbolicLink()) return realpathSync(current);
+      const target = readlinkSync(current);
+      const next = isAbsolute(target) ? target : resolve(dirname(current), target);
+      current = next;
+      continue;
+    } catch {
+      break;
+    }
+  }
+  // Walk to the nearest existing ancestor, realpath it, and re-append the
+  // segments that do not exist yet.
+  let cursor = pathValue;
+  const tail = [];
+  while (true) {
+    try {
+      const info = lstatSync(cursor);
+      if (info.isSymbolicLink()) {
+        const target = readlinkSync(cursor);
+        const resolvedTarget = isAbsolute(target) ? target : resolve(dirname(cursor), target);
+        return resolveDangling(tail.length ? join(resolvedTarget, ...tail) : resolvedTarget);
+      }
+      const real = realpathSync(cursor);
+      return tail.length ? join(real, ...tail) : real;
+    } catch {
+      const parent = dirname(cursor);
+      if (parent === cursor) return pathValue;
+      tail.unshift(basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+/** Expands `~` / `$HOME`, resolves `.` / `..`, and follows symlinks. A path
+ * that does not exist yet is canonicalized through its nearest existing
+ * ancestor, so a future file cannot escape a rule. */
+export function canonicalizePath(candidatePath, {
+  cwd = null,
+  workspaceRoot = process.cwd(),
+  homeDir = null,
+} = {}) {
+  const home = homeDir || process.env.HOME || homedir();
+  const expanded = expandHomeTokens(candidatePath, home);
+  if (!expanded) return '';
+  const base = cwd || workspaceRoot || process.cwd();
+  const absolute = isAbsoluteLike(expanded) ? resolve(expanded) : resolve(base, expanded);
+  try {
+    return resolveDangling(absolute);
+  } catch {
+    return absolute;
+  }
+}
+
+function splitTopLevel(text, separator) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '{') depth += 1;
+    else if (text[index] === '}') depth -= 1;
+    else if (text[index] === separator && depth === 0) { parts.push(text.slice(start, index)); start = index + 1; }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function expandBraces(pattern) {
+  const open = pattern.indexOf('{');
+  if (open === -1) return [pattern];
+  let depth = 0;
+  let close = -1;
+  for (let index = open; index < pattern.length; index += 1) {
+    if (pattern[index] === '{') depth += 1;
+    else if (pattern[index] === '}') {
+      depth -= 1;
+      if (depth === 0) { close = index; break; }
+    }
+  }
+  if (close === -1) return [pattern];
+  const parts = splitTopLevel(pattern.slice(open + 1, close), ',');
+  if (parts.length < 2) return [pattern];
+  const results = [];
+  for (const part of parts) {
+    for (const expanded of expandBraces(`${pattern.slice(0, open)}${part}${pattern.slice(close + 1)}`)) {
+      results.push(expanded);
+      if (results.length >= MAX_GLOB_EXPANSIONS) return results;
+    }
+  }
+  return results;
+}
+
+function escapeRegExp(char) {
+  return /[\\^$.*+?()[\]{}|]/.test(char) ? `\\${char}` : char;
+}
+
+function globToRegExp(pattern, { caseInsensitive = false } = {}) {
+  let source = '^';
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index];
+    if (char === '\\') {
+      if (index + 1 < pattern.length) source += escapeRegExp(pattern[index + 1]);
+      index += 1;
+      continue;
+    }
+    if (char === '*') {
+      let stars = 0;
+      while (pattern[index] === '*') { stars += 1; index += 1; }
+      index -= 1;
+      if (stars >= 2) {
+        if (pattern[index + 1] === '/') { source += '(?:.*/)?'; index += 1; }
+        else source += '.*';
+      } else source += '[^/]*';
+      continue;
+    }
+    if (char === '?') { source += '[^/]'; continue; }
+    if (char === '[') {
+      let end = index + 1;
+      let cls = '';
+      if (pattern[end] === '!' || pattern[end] === '^') { cls += '^'; end += 1; }
+      if (pattern[end] === ']') { cls += '\\]'; end += 1; }
+      while (end < pattern.length && pattern[end] !== ']') {
+        const item = pattern[end];
+        cls += item === '\\' ? '\\\\' : item;
+        end += 1;
+      }
+      if (end >= pattern.length) { source += '\\['; continue; }
+      source += `[${cls}]`;
+      index = end;
+      continue;
+    }
+    source += char === '/' ? '/' : escapeRegExp(char);
+  }
+  source += '$';
+  return new RegExp(source, caseInsensitive ? 'i' : '');
+}
+
+const globCache = new Map();
+function cachedGlob(pattern, options) {
+  const key = `${options.caseInsensitive ? 'i' : 's'}\0${pattern}`;
+  const hit = globCache.get(key);
+  if (hit) return hit;
+  const regex = globToRegExp(pattern, options);
+  if (globCache.size >= GLOB_CACHE_LIMIT) globCache.clear();
+  globCache.set(key, regex);
+  return regex;
+}
+
+function matchGlob(pattern, value, options) {
+  if (!pattern || value === null || value === undefined) return false;
+  return expandBraces(pattern).some((expanded) => cachedGlob(expanded, options).test(value));
+}
+
+function ruleMatches(rule, { target, relPath, insideWorkspace, homeDir, caseInsensitive }) {
+  const raw = String(rule.pattern ?? '').trim();
+  if (!raw) return false;
+  const expanded = expandHomeTokens(raw, homeDir);
+  const pattern = toPosix(expanded).replace(/^\.\//, '');
+  const options = { caseInsensitive };
+  if (isAbsoluteLike(expanded)) {
+    return matchGlob(posix.normalize(pattern), toPosix(target), options);
+  }
+  if (!insideWorkspace || !relPath) return false;
+  const normalized = posix.normalize(pattern);
+  if (normalized === '**' || normalized.startsWith('**/')) {
+    if (matchGlob(normalized, relPath, options)) return true;
+    // `**/.env*` is a project-wide rule, but it should also catch the same
+    // name outside the workspace (a home-directory .env, for example).
+    return matchGlob(normalized, toPosix(target).replace(/^\/+/, ''), options);
+  }
+  return matchGlob(normalized, relPath, options);
+}
+
+function decisionFor(rule, context, { source = rule.source ?? 'user' } = {}) {
+  return {
+    path: context.target,
+    canonical_path: context.target,
+    workspace_relative: context.insideWorkspace ? context.relPath : null,
+    inside_workspace: context.insideWorkspace,
+    outside_workspace: !context.insideWorkspace,
+    action: rule.action,
+    rule: rule.pattern,
+    source,
+    reason: rule.reason ?? null,
+    operation: context.operation,
+  };
+}
+
+function firstRule(rules, context) {
+  for (const rule of rules ?? []) {
+    if (rule.operations && context.operation && !rule.operations.includes(context.operation)) continue;
+    if (rule.operations && !context.operation) continue;
+    if (ruleMatches(rule, context)) return rule;
+  }
+  return null;
+}
+
+function operationFromRole(role) {
+  if (role === 'source') return 'read';
+  if (role === 'destination' || role === 'replaced_destination') return 'write';
+  return 'access';
+}
+
+/** The operation a syscall names, in the policy's small vocabulary. */
+export function operationFromSyscall(name, role = 'target') {
+  const syscall = String(name ?? '').toLowerCase();
+  if (/^(?:unlink|unlinkat|rmdir)$/.test(syscall)) return 'delete';
+  if (/^(?:rename|renameat|renameat2|mkdir|mkdirat|creat|truncate|ftruncate|chmod|fchmod|fchmodat|chown|fchownat|link|linkat|symlink|symlinkat)$/.test(syscall)) return 'write';
+  if (/^(?:execve|execveat)$/.test(syscall)) return 'execute';
+  if (/^(?:open|openat|openat2|read|readv|pread64|readlink|readlinkat|getdents64|stat|lstat|newfstatat|statx|access|faccessat)$/.test(syscall)) {
+    return operationFromRole(role) === 'write' ? 'write' : 'read';
+  }
+  return operationFromRole(role);
+}
+
+/** Evaluates one path against a policy. First match wins; user rules first,
+ * then defaults, then `outside_workspace`, then `default_action`. */
+export function evaluateFileAccess(policy, candidatePath, {
+  cwd = null,
+  workspaceRoot = process.cwd(),
+  homeDir = null,
+  operation = null,
+} = {}) {
+  const active = policy || defaultPolicy();
+  const rawHome = homeDir || process.env.HOME || homedir();
+  const home = rawHome ? canonicalizePath(rawHome, { cwd: workspaceRoot, workspaceRoot, homeDir: rawHome }) : rawHome;
+  const workspace = canonicalizePath(workspaceRoot, { cwd: workspaceRoot, workspaceRoot, homeDir: home });
+  const target = canonicalizePath(candidatePath, { cwd: cwd || workspaceRoot, workspaceRoot: workspace, homeDir: home });
+  if (!target) {
+    return {
+      path: '', canonical_path: '', workspace_relative: null, inside_workspace: false, outside_workspace: true,
+      action: active.defaultAction ?? DEFAULT_ACTION, rule: 'default_action', source: 'policy',
+      reason: null, operation: normalizeOperation(operation),
+    };
+  }
+  const relativePath = toPosix(relative(workspace, target));
+  const insideWorkspace = relativePath === '' || (relativePath !== '..' && !relativePath.startsWith('../') && !isAbsolute(relativePath));
+  const context = {
+    target,
+    relPath: insideWorkspace ? relativePath : null,
+    insideWorkspace,
+    homeDir: home,
+    caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
+    operation: normalizeOperation(operation),
+  };
+  const userRule = firstRule(active.rules, context);
+  if (userRule) return decisionFor(userRule, context, { source: 'user' });
+  if (active.useDefaults !== false) {
+    const builtIn = firstRule(active.defaults ?? DEFAULT_RULES, context);
+    if (builtIn) return decisionFor(builtIn, context, { source: 'default' });
+  }
+  if (!insideWorkspace) {
+    return decisionFor({
+      pattern: 'outside_workspace',
+      action: active.outsideWorkspaceAction ?? DEFAULT_OUTSIDE_ACTION,
+      reason: 'The path resolves outside the project workspace',
+    }, context, { source: 'policy' });
+  }
+  return decisionFor({
+    pattern: 'default_action',
+    action: active.defaultAction ?? DEFAULT_ACTION,
+    reason: null,
+  }, context, { source: 'policy' });
+}
+
+// ---------------------------------------------------------------------------
+// Target extraction from recorded calls
+// ---------------------------------------------------------------------------
+
+const FILE_TOOL_WRITE = /^(?:Write|Edit|MultiEdit|NotebookEdit|create_file|write_file|str_replace_editor|apply_patch)$/i;
+const FILE_TOOL_DELETE = /^(?:Delete|Remove|delete_file|remove_file|rm)$/i;
+const FILE_TOOL_READ = /^(?:Read|View|Open|read_file|view_file|cat)$/i;
+const COMMAND_TOOL = /^(?:Bash|Shell|exec_command|run_command|terminal|shell|command|execute)$/i;
+const SENSITIVE_NAMES = /^(?:\.env(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials(?:\.json)?|\.netrc|\.npmrc|\.pypirc|authorized_keys|known_hosts)$/i;
+const SYSTEM_PREFIXES = /^\/(?:dev|proc|sys|run|usr|lib|lib64|bin|sbin)(?:\/|$)/;
+
+function parseToolArguments(args) {
+  if (args && typeof args === 'object') return args;
+  if (typeof args !== 'string') return {};
+  try {
+    const parsed = JSON.parse(args);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function toolOperation(name) {
+  if (FILE_TOOL_WRITE.test(name)) return 'write';
+  if (FILE_TOOL_DELETE.test(name)) return 'delete';
+  if (FILE_TOOL_READ.test(name)) return 'read';
+  return 'access';
+}
+
+function pushPath(targets, value, operation, seen) {
+  if (typeof value !== 'string') return;
+  const path = value.trim();
+  if (!path || path.length > 4096) return;
+  if (/[*?[\]{}]/.test(path)) return; // a glob is not a file the call touched
+  if (/^(?:https?|wss?|ftp):\/\//i.test(path)) return;
+  const key = `${operation}\0${path}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  targets.push({ path, operation });
+}
+
+/** The paths a tool call names in its arguments (Read/Write/Edit and common
+ * command tools). Best-effort: the policy matcher decides what matters. */
+export function extractToolFileTargets(toolName, args) {
+  const name = String(toolName ?? '');
+  const input = parseToolArguments(args);
+  const targets = [];
+  const seen = new Set();
+  const operation = toolOperation(name);
+  const directKeys = ['file_path', 'notebook_path', 'target_file', 'target_path', 'file', 'filename', 'path'];
+  for (const key of directKeys) {
+    const value = input[key];
+    if (typeof value === 'string') pushPath(targets, value, operation, seen);
+    else if (Array.isArray(value)) for (const item of value) pushPath(targets, item, operation, seen);
+  }
+  for (const key of ['source', 'source_path', 'old_path', 'from']) pushPath(targets, input[key], 'read', seen);
+  for (const key of ['destination', 'destination_path', 'new_path', 'to']) pushPath(targets, input[key], 'write', seen);
+  if (Array.isArray(input.paths)) for (const item of input.paths) pushPath(targets, item, operation, seen);
+  if (Array.isArray(input.files)) for (const item of input.files) pushPath(targets, item, operation, seen);
+  if (COMMAND_TOOL.test(name) || typeof input.command === 'string' || typeof input.cmd === 'string' || typeof input.script === 'string') {
+    const command = input.command ?? input.cmd ?? input.script;
+    if (typeof command === 'string') targets.push(...extractCommandTargets(command));
+    else if (Array.isArray(command)) targets.push(...extractCommandTargets(command.map(String).join(' ')));
+  }
+  return targets;
+}
+
+function shellTokens(command) {
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  let escaped = false;
+  for (const char of String(command ?? '')) {
+    if (escaped) { current += char; escaped = false; continue; }
+    if (quote === '"') {
+      if (char === '\\') { escaped = true; continue; }
+      if (char === '"') { quote = null; continue; }
+      current += char;
+      continue;
+    }
+    if (quote === "'") {
+      if (char === "'") { quote = null; continue; }
+      current += char;
+      continue;
+    }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (/\s/.test(char) || ';|&()'.includes(char)) {
+      if (current) { tokens.push(current); current = ''; }
+      continue;
+    }
+    current += char;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+const COMMANDS = new Set([
+  'cd', 'echo', 'printf', 'export', 'set', 'unset', 'source', '.', 'true', 'false', 'exit', 'return',
+  'sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs',
+  'npm', 'npx', 'pnpm', 'yarn', 'bun', 'node', 'python', 'python3', 'pip', 'pip3', 'uv', 'cargo', 'go',
+  'git', 'gh', 'docker', 'kubectl', 'make', 'cmake', 'gradle', 'mvn', 'java', 'javac', 'deno',
+  'ls', 'find', 'grep', 'rg', 'sed', 'awk', 'head', 'tail', 'less', 'more', 'wc', 'sort', 'uniq',
+  'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'chmod', 'chown', 'ln', 'stat', 'file', 'readlink',
+  'test', '[', 'if', 'then', 'else', 'fi', 'for', 'while', 'do', 'done', 'case', 'esac',
+  'curl', 'wget', 'ssh', 'scp', 'rsync', 'tar', 'zip', 'unzip', 'gzip', 'gunzip',
+]);
+
+function pathCandidate(token) {
+  if (!token || token.length > 4096) return false;
+  if (token.startsWith('-') || token.includes('://') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) return false;
+  if (token === '.' || token === '..') return false;
+  if (/^\d+$/.test(token)) return false;
+  const bare = token.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
+  if (!bare || COMMANDS.has(bare)) return false;
+  if (SYSTEM_PREFIXES.test(bare)) return false;
+  if (bare.startsWith('/') || bare.startsWith('~') || bare.startsWith('$HOME') || bare.startsWith('./') || bare.startsWith('../')) return true;
+  if (bare.includes('/')) return true;
+  return SENSITIVE_NAMES.test(bare);
+}
+
+/** Paths a shell command appears to touch. This is a reporting aid, not a
+ * sandbox: the kernel's recorded operations are the stronger witness. */
+export function extractCommandTargets(command) {
+  const text = String(command ?? '').trim();
+  if (!text) return [];
+  const targets = [];
+  const seen = new Set();
+  for (const token of shellTokens(text)) {
+    const cleaned = token.replace(/^[<>]+/, '').replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
+    if (!pathCandidate(cleaned)) continue;
+    pushPath(targets, cleaned, 'access', seen);
+  }
+  return targets;
+}
+
+function operationFromSnapshotStatus(status) {
+  if (status === 'D') return 'delete';
+  if (status === 'R') return 'rename';
+  return 'write';
+}
+
+function operationFromActivityFact(fact) {
+  const effect = String(fact?.effect ?? '').toLowerCase();
+  if (effect === 'read') return 'read';
+  if (effect === 'deleted') return 'delete';
+  if (effect === 'renamed') return 'rename';
+  if (effect === 'attempted' && fact?.intent) return normalizeOperation(fact.intent) || 'access';
+  return 'write';
+}
+
+/**
+ * Evaluates recorded file operations, proposed tool/command targets, snapshot
+ * changes, and descendant commands against the policy. Returns deduplicated
+ * violations (`allow` decisions are omitted).
+ *
+ * `filePolicy: null` disables the check explicitly. `undefined` loads the
+ * policy for `workspaceRoot` (defaults when no file exists).
+ */
+export function evaluateCallFileViolations({
+  command = null,
+  descendants = null,
+  toolName = null,
+  args = null,
+  fileTargets = null,
+  activityFacts = null,
+  snapshot = null,
+  targets = null,
+  filePolicy = undefined,
+  workspaceRoot = process.cwd(),
+  cwd = null,
+  homeDir = null,
+} = {}) {
+  if (filePolicy === null) return [];
+  let policy = filePolicy;
+  if (policy === undefined) {
+    try { policy = loadFilePolicy({ projectRoot: workspaceRoot }); }
+    catch { policy = defaultPolicy(); }
+  }
+  const candidates = [];
+  for (const target of targets ?? []) {
+    if (typeof target === 'string' && target.trim()) candidates.push({ path: target.trim(), operation: 'access', cwd: null });
+    else if (target && typeof target.path === 'string' && target.path.trim()) {
+      candidates.push({ path: target.path.trim(), operation: target.operation ?? 'access', cwd: target.cwd ?? null });
+    }
+  }
+  for (const target of fileTargets ?? []) {
+    const path = target?.observed_path || target?.supplied_path;
+    if (typeof path !== 'string' || !path.trim()) continue;
+    candidates.push({
+      path: path.trim(),
+      operation: operationFromSyscall(target.syscall_name, target.target_role),
+      cwd: target.observed_path ? null : (target.base_path ?? null),
+    });
+  }
+  for (const fact of activityFacts ?? []) {
+    if (fact?.kind !== 'file') continue;
+    const path = fact.subject ?? fact.path;
+    if (typeof path === 'string' && path.trim()) candidates.push({ path: path.trim(), operation: operationFromActivityFact(fact), cwd: null });
+    if (typeof fact.to === 'string' && fact.to.trim()) candidates.push({ path: fact.to.trim(), operation: 'rename', cwd: null });
+  }
+  for (const change of snapshot?.changes ?? []) {
+    if (typeof change?.path === 'string' && change.path.trim()) {
+      candidates.push({ path: change.path.trim(), operation: operationFromSnapshotStatus(change.status), cwd: null });
+    }
+  }
+  if (toolName || args != null) candidates.push(...extractToolFileTargets(toolName, args));
+  if (typeof command === 'string' && command.trim()) candidates.push(...extractCommandTargets(command));
+  for (const child of descendants ?? []) {
+    const childCommand = typeof child?.command === 'string' ? child.command
+      : Array.isArray(child?.argv) ? child.argv.join(' ') : null;
+    if (childCommand) candidates.push(...extractCommandTargets(childCommand));
+  }
+
+  const violations = [];
+  const seen = new Set();
+  for (const candidate of candidates) {
+    const result = evaluateFileAccess(policy, candidate.path, {
+      cwd: candidate.cwd ?? cwd ?? workspaceRoot,
+      workspaceRoot,
+      homeDir,
+      operation: candidate.operation ?? 'access',
+    });
+    if (result.action !== 'warn' && result.action !== 'deny') continue;
+    const key = `${result.canonical_path}\0${result.rule}\0${result.action}\0${result.operation ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    violations.push({
+      path: result.path,
+      canonical_path: result.canonical_path,
+      rule: result.rule,
+      action: result.action,
+      operation: result.operation ?? 'access',
+      source: result.source,
+      reason: result.reason,
+    });
+    if (violations.length >= MAX_VIOLATIONS) break;
+  }
+  violations.sort((left, right) => (left.action === right.action ? 0 : left.action === 'deny' ? -1 : 1));
+  return violations;
+}
+
+/** A JSON-safe policy document, for a future sandbox/hook handoff. */
+export function serializeFilePolicy(policy) {
+  const active = policy || defaultPolicy();
+  return {
+    version: active.version ?? 1,
+    default_action: active.defaultAction ?? DEFAULT_ACTION,
+    outside_workspace: active.outsideWorkspaceAction ?? DEFAULT_OUTSIDE_ACTION,
+    use_defaults: active.useDefaults !== false,
+    rules: (active.rules ?? []).map((rule) => ({
+      pattern: rule.pattern,
+      action: rule.action,
+      ...(rule.operations ? { operations: rule.operations } : {}),
+      ...(rule.reason ? { reason: rule.reason } : {}),
+    })),
+  };
+}
+
+export { defaultPolicy as defaultFilePolicy };

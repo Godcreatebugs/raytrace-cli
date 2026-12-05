@@ -156,6 +156,28 @@ class WhoChangedIt(unittest.TestCase):
                          [('src/a.js', 'argv_folder'), ('src/b.js', 'argv_folder')])
         self.assertEqual(self.engine.named(self.box, {'name': 'python3', 'argv': ['python3', 'run.py', 'src/a.js']}, '/workspace'), [('src/a.js', 'argv')])
 
+    def test_a_double_slash_in_project_symlink_is_followed_and_outside_is_not(self):
+        os.symlink('//workspace/keys.js', Path(self.folder.name) / 'alias')
+        self.opened(20, 'alias')
+        self.write('keys.js', 'someone')
+        (fact,) = self.changed('modify', 'close_write')
+        self.assertEqual((fact['path'], fact['pid']), ('keys.js', 20))
+        self.assertNotEqual(fact['certainty'], 'unattributed')
+
+    def test_a_double_slash_link_out_of_the_project_is_not_followed(self):
+        os.symlink('//etc/hostname', Path(self.folder.name) / 'alias')
+        self.opened(20, 'alias')
+        self.write('keys.js', 'someone')
+        (fact,) = self.changed('modify', 'close_write')
+        self.assertEqual(fact['certainty'], 'unattributed')
+
+    def test_double_slash_or_root_cwd_folder_argument_reaches_guarded_files(self):
+        self.box.guarded = {'src/a.js': 'watched', 'src/b.js': 'watched'}
+        expected = [('src/a.js', 'argv_folder'), ('src/b.js', 'argv_folder')]
+        self.assertEqual(self.engine.named(self.box, {'name': 'rm', 'argv': ['rm', '-r', '//workspace/src']}, '/workspace'), expected)
+        self.assertEqual(self.engine.named(self.box, {'name': 'rm', 'argv': ['rm', '-r', 'workspace/src']}, '/'), expected)
+        self.assertEqual(self.engine.named(self.box, {'name': 'python3', 'argv': ['python3', 'run.py', '//workspace/src/a.js']}, '/workspace'), [('src/a.js', 'argv')])
+
     def test_a_connection_to_its_own_address_is_the_sandbox_talking_to_itself(self):
         event = {'kind': 'connect', 'family': 'inet', 'ip': '172.30.60.3', 'port': 18082, 'errno': 0, 'pid': 10, 'ppid': 1, 'process_start_ns': '10'}
         self.engine.connected(self.box, event)
@@ -272,6 +294,22 @@ class EveryProjectFile(unittest.TestCase):
         # A sensitive file that was there from the start: its read is a fact too.
         self.opened('config/payment-keys.js', flags=0)
         self.assertIn(('config/payment-keys.js', 'read', 'sensitive', 'call_10'), self.looked('config/payment-keys.js'))
+
+    def test_double_slash_and_root_cwd_opens_record_reads_edits_and_refusals(self):
+        self.engine.refresh(self.box)
+        now_ns = str(time.time_ns())
+        self.engine.opened(self.box, {'kind': 'open', 'pathname': '//workspace/config/payment-keys.js', 'flags': 0, 'errno': 0,
+                                      'pid': 10, 'ppid': 1, 'process_start_ns': '10', 'timestamp_ns': now_ns, 'sysno': 56})
+        self.assertIn(('config/payment-keys.js', 'read', 'sensitive', 'call_10'), self.looked('config/payment-keys.js'))
+        self.engine.opened(self.box, {'kind': 'open', 'pathname': 'workspace/src/app.js', 'cwd': '/', 'flags': engine.O_TRUNC | 1, 'errno': 0,
+                                      'pid': 10, 'ppid': 1, 'process_start_ns': '10', 'timestamp_ns': now_ns, 'sysno': 56})
+        self.write('src/app.js', 'two')
+        self.assertIn(('src/app.js', 'changed', 'project', 'call_10'), self.looked('src/app.js', 'modify', 'close_write'))
+        self.engine.opened(self.box, {'kind': 'open', 'pathname': '//workspace/config/payment-keys.js', 'flags': 0, 'errno': 13,
+                                      'pid': 10, 'ppid': 1, 'process_start_ns': '10', 'timestamp_ns': now_ns, 'sysno': 56})
+        attempts = [f for f in self.engine.facts.values() if f['kind'] == 'file' and f['path'] == 'config/payment-keys.js' and f['effect'] == 'attempted']
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual((attempts[0]['guard'], attempts[0]['pid'], attempts[0]['call_id']), ('sensitive', 10, 'call_10'))
 
     def test_a_new_file_is_created_and_a_deleted_one_is_let_go(self):
         self.engine.refresh(self.box)
@@ -485,6 +523,21 @@ class PackageLedger(unittest.TestCase):
         self.assertFalse(engine.is_package_manager(['python3', 'app.py']))
         self.assertEqual(engine.package_prefixes(['/tmp/venv/bin/python', '-m', 'pip', 'install', 'pytest']), ['/tmp/venv'])
         self.assertEqual(engine.package_prefixes(['python3', '-m', 'pip', 'install', '--target', '/workspace/vendor', 'pytest']), ['/workspace/vendor'])
+
+    def test_normalize_posix_and_observed_path_collapse_double_leading_slashes(self):
+        self.assertEqual(engine.normalize_posix('//workspace/.env'), '/workspace/.env')
+        self.assertEqual(engine.normalize_posix('///workspace/.env'), '/workspace/.env')
+        self.assertEqual(engine.normalize_posix('//'), '/')
+        self.assertEqual(engine.normalize_posix('/workspace//sub/../.env'), '/workspace/.env')
+        self.assertEqual(engine.observed_path({'pathname': '//workspace/.env'}), '/workspace/.env')
+        self.assertEqual(engine.observed_path({'pathname': '///workspace/.env'}), '/workspace/.env')
+        self.assertEqual(engine.observed_path({'pathname': 'workspace/.env', 'cwd': '/'}), '/workspace/.env')
+        self.assertEqual(engine.observed_path({'pathname': 'workspace/.env', 'dirfd': 5, 'fd_path': '/'}), '/workspace/.env')
+        self.assertEqual(engine.observed_path({'pathname': '//etc/passwd'}), '/etc/passwd')
+
+    def test_package_prefixes_normalize_double_leading_slashes(self):
+        self.assertEqual(engine.package_prefixes(['//tmp/venv/bin/python', '-m', 'pip', 'install', 'pytest']), ['/tmp/venv'])
+        self.assertEqual(engine.package_prefixes(['python3', '-m', 'pip', 'install', '--target', '//workspace/vendor', 'pytest']), ['/workspace/vendor'])
 
     def test_workspace_venv_install_still_detected(self):
         self._make_dist_info(self.workspace.name, '.venv/lib/python3.11/site-packages', 'tabulate', '0.10.0')
