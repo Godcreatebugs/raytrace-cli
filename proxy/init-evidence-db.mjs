@@ -67,8 +67,38 @@ function schemaSql() {
   }).join('\n');
 }
 
+// SQLite keeps line endings from the CREATE statement. A Windows checkout can
+// therefore store CRLF while a migration's JS string uses LF. Normalize only
+// outside quoted SQL tokens: newlines in a string or identifier are data.
+export function normalizeSchemaSql(sql) {
+  if (typeof sql !== 'string') return sql;
+  let result = ''; let quote = null; let comment = null;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (comment) {
+      if (ch === '\r' && sql[i + 1] === '\n') { result += '\n'; i++; if (comment === 'line') comment = null; }
+      else { result += ch; if (comment === 'line' && ch === '\n') comment = null; else if (comment === 'block' && ch === '*' && sql[i + 1] === '/') { result += sql[++i]; comment = null; } }
+    } else if (quote) {
+      result += ch;
+      if (ch === quote) {
+        if (quote !== ']' && sql[i + 1] === quote) result += sql[++i];
+        else quote = null;
+      }
+    } else if (ch === '-' && sql[i + 1] === '-' || ch === '/' && sql[i + 1] === '*') {
+      comment = ch === '-' ? 'line' : 'block'; result += ch + sql[++i];
+    } else if (ch === "'" || ch === '"' || ch === '`' || ch === '[') {
+      quote = ch === '[' ? ']' : ch;
+      result += ch;
+    } else if (ch === '\r' && sql[i + 1] === '\n') {
+      result += '\n'; i++;
+    } else result += ch;
+  }
+  return result;
+}
+
 function structure(db) {
-  return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+  return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all()
+    .map((row) => ({ ...row, sql: normalizeSchemaSql(row.sql) }));
 }
 
 function catalogSeed() {

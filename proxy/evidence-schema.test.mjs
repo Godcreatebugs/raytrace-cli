@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { initializeEvidenceDatabase, CATALOG_VERSION_ID, SCHEMA_VERSION } from './init-evidence-db.mjs';
+import { initializeEvidenceDatabase, normalizeSchemaSql, CATALOG_VERSION_ID, SCHEMA_VERSION } from './init-evidence-db.mjs';
 
 function isolated(run) {
   const dir = mkdtempSync(join(tmpdir(), 'raytace-evidence-test-'));
@@ -17,6 +17,13 @@ function isolated(run) {
     return run(db, path, dir);
   } finally { db?.close(); rmSync(dir, { recursive: true, force: true }); }
 }
+
+test('schema comparison ignores CRLF outside quoted SQL without changing literals', () => {
+  const ddl = "CREATE TABLE t (\r\n x TEXT DEFAULT 'line\r\nvalue',\r\n y TEXT -- user's note\r\n)";
+  assert.equal(normalizeSchemaSql(ddl), "CREATE TABLE t (\n x TEXT DEFAULT 'line\r\nvalue',\n y TEXT -- user's note\n)");
+  assert.notEqual(normalizeSchemaSql("CREATE TABLE t (x TEXT DEFAULT 'a\r\nb')"), normalizeSchemaSql("CREATE TABLE t (x TEXT DEFAULT 'a\nb')"));
+  assert.equal(normalizeSchemaSql('CREATE TABLE t (\r\n x TEXT /* user\'s note */\r\n)'), "CREATE TABLE t (\n x TEXT /* user's note */\n)");
+});
 
 function insert(db, table, values, prefix = 'INSERT') {
   db.prepare(`${prefix} INTO ${table} (${Object.keys(values).join(',')}) VALUES (${Object.keys(values).map(() => '?').join(',')})`).run(...Object.values(values));
