@@ -21,6 +21,18 @@ Standalone test-only PRs earn 0 points and are against the rules. Reply to reque
 
 <!-- How you tested it: the tests you added and the commands you ran (npm test, npm run typecheck, npm run build). -->
 
+### Local sandbox verification (before & after screenshots)
+
+<!-- Required for sandbox, runtime/hook, proxy/bridge, CLI, and dashboard changes:
+run a real local sandbox (`raytrace sandbox create --local` / `raytrace connect` / `raytrace open`)
+and attach before and after screenshots showing the real behavior. Passing unit-test screenshots alone are not sufficient. -->
+
+**Before:**
+<!-- Attach screenshot of the behavior before your change -->
+
+**After:**
+<!-- Attach screenshot of the behavior after your change -->
+
 ---
 
 If RayTrace is useful to you, a star on the repo helps other developers find it.
