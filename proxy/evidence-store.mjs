@@ -208,7 +208,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     const observed = observedOutcome(observedStatus.status);
     const outcome = combineOutcomes(reported, observed);
     const facts = resultItem != null ? toolResultFacts(resultItem) : { exitCode: null, wallMs: null };
-    const exitCode = proc?.exit_code ?? facts.exitCode ?? null;
+    const exitCode = proc?.exit_signal > 0 ? 128 + proc.exit_signal : (proc?.exit_code ?? facts.exitCode ?? null);
     const resultText = clipText(payloadToText(resultItem));
     const failed = outcome === 'failed';
     const errorText = failed ? clipText([observedStatus.error, resultText].filter(Boolean).join('\n'), 8000) : (observedStatus.error ?? null);
@@ -1108,17 +1108,21 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       WHERE a.status = 'accepted' AND a.method != 'inherited' AND a.reported_check IS NULL
         AND ${toolCallId ? 'c.id = ?' : 'p.id = ?'}`).all(toolCallId ?? processId);
     for (const row of rows) {
-      if (!row.reported_result_sha || row.exited_at_ns == null || row.exit_code == null) continue;
+      const hasSignal = Number.isInteger(row.exit_signal) && row.exit_signal > 0;
+      if (!row.reported_result_sha || row.exited_at_ns == null || (row.exit_code == null && !hasSignal)) continue;
       const reported = toolResultFacts(getPayload(row.reported_result_sha));
       if (reported.exitCode === null) {
         // No code reported and no error: the agent took it as having worked,
         // which agrees with an observed exit 0. With any other exit it stays
         // unchecked: a command left running in the background also reports
         // no error, and a false "differs" costs more trust than it earns.
-        if (reported.impliedSuccess && row.exit_code === 0) q('UPDATE runtime_attributions SET reported_check = ? WHERE id = ?').run('agrees', row.id);
+        if (reported.impliedSuccess && row.exit_code === 0 && !hasSignal) q('UPDATE runtime_attributions SET reported_check = ? WHERE id = ?').run('agrees', row.id);
         continue;
       }
-      let verdict = reported.exitCode === row.exit_code ? 'agrees' : 'exit_code_differs';
+      const exitMatches = hasSignal
+        ? (reported.exitCode === 128 + row.exit_signal || reported.exitCode === -row.exit_signal)
+        : reported.exitCode === row.exit_code;
+      let verdict = exitMatches ? 'agrees' : 'exit_code_differs';
       const observedMs = Number.isFinite(row.first_seen_ms) && Number.isFinite(row.exited_at_ms) ? row.exited_at_ms - row.first_seen_ms : null;
       if (verdict === 'agrees' && reported.wallMs !== null && observedMs !== null && observedMs >= 0) {
         // Generous on purpose: the runner starts its clock before the spawn

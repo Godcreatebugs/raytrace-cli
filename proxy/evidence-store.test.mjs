@@ -396,3 +396,29 @@ test('forgetSessions deletes call_assessments and search_events of the removed s
   assert.equal(one(store, 'SELECT count(*) n FROM search_events WHERE session_external = ?', otherSession).n, 0);
   assert.ok(one(store, 'SELECT count(*) n FROM search_events WHERE session_external = ?', SESSION).n >= 1);
 }));
+
+test('reported_check flags signal-killed processes that report exit 0 and agrees on 128+signal', async () => {
+  await withStore((store) => {
+    captureDemo(store, { reported: HEADER(0, 0.3) });
+    const [candidate] = store.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId: SESSION });
+    const t = candidate.window_start + 100;
+    const top = store.recordProcessStart({ containerId: CONTAINER, projectId: SESSION, raw: exec(1, 108, 10, ['/bin/bash', '-c', 'cd /workspace/demo-hook && npm test'], '1000', t), startedMs: t });
+    store.attribute({ toolCallId: candidate.call_id, eventId: top.eventId, method: 'window', score: 1, windowStartMs: candidate.window_start, windowEndMs: candidate.window_end });
+    store.recordProcessExit({ containerId: CONTAINER, raw: { ...exit(2, 108, '1000', null, t + 300), signal: 9 }, endedMs: t + 300, exit_code: null, signal: 9 });
+    const [row] = store.divergence(['e1']);
+    assert.equal(row.status, 'failed');
+    assert.equal(row.error, 'killed by signal 9');
+    assert.equal(row.reported_check, 'exit_code_differs');
+    assert.equal(store.search({ q: 'kind:call' }).hits[0].exit_code, 137);
+  });
+  await withStore((store) => {
+    captureDemo(store, { reported: HEADER(137, 0.3) });
+    const [candidate] = store.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId: SESSION });
+    const t = candidate.window_start + 100;
+    const top = store.recordProcessStart({ containerId: CONTAINER, projectId: SESSION, raw: exec(1, 108, 10, ['/bin/bash', '-c', 'cd /workspace/demo-hook && npm test'], '1000', t), startedMs: t });
+    store.attribute({ toolCallId: candidate.call_id, eventId: top.eventId, method: 'window', score: 1, windowStartMs: candidate.window_start, windowEndMs: candidate.window_end });
+    store.recordProcessExit({ containerId: CONTAINER, raw: { ...exit(2, 108, '1000', null, t + 300), signal: 9 }, endedMs: t + 300, exit_code: null, signal: 9 });
+    const [row] = store.divergence(['e1']);
+    assert.equal(row.reported_check, 'agrees');
+  });
+});
