@@ -727,8 +727,24 @@ function pushPath(targets, value, operation, seen) {
   targets.push({ path, operation });
 }
 
-/** The paths a tool call names in its arguments (Read/Write/Edit and common
- * command tools). Best-effort: the policy matcher decides what matters. */
+function extractPatchTargets(text) {
+  const targets = [];
+  if (typeof text !== 'string' || !/\*{3}\s+(?:Begin Patch|Add File:|Update File:|Delete File:|Move to:)/.test(text)) {
+    return targets;
+  }
+  const seen = new Set();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const deleteMatch = /^\*\*\*\s+Delete File:\s*(.+)$/.exec(line);
+    if (deleteMatch) { pushPath(targets, deleteMatch[1], 'delete', seen); continue; }
+    const writeMatch = /^\*\*\*\s+(?:Add File|Update File|Move to):\s*(.+)$/.exec(line);
+    if (writeMatch) pushPath(targets, writeMatch[1], 'write', seen);
+  }
+  return targets;
+}
+
+/** The paths a tool call names in its arguments (Read/Write/Edit, apply_patch,
+ * and common command tools). Best-effort: the policy matcher decides what matters. */
 export function extractToolFileTargets(toolName, args) {
   const name = String(toolName ?? '');
   const input = parseToolArguments(args);
@@ -745,10 +761,24 @@ export function extractToolFileTargets(toolName, args) {
   for (const key of ['destination', 'destination_path', 'new_path', 'to']) pushPath(targets, input[key], 'write', seen);
   if (Array.isArray(input.paths)) for (const item of input.paths) pushPath(targets, item, operation, seen);
   if (Array.isArray(input.files)) for (const item of input.files) pushPath(targets, item, operation, seen);
+  const patchSources = [
+    typeof args === 'string' ? args : null,
+    typeof input.input === 'string' ? input.input : null,
+    typeof input.patch === 'string' ? input.patch : null,
+  ];
+  for (const source of patchSources) {
+    if (!source) continue;
+    if (/^apply_patch$/i.test(name) || source.includes('*** Begin Patch')) {
+      for (const target of extractPatchTargets(source)) pushPath(targets, target.path, target.operation, seen);
+    }
+  }
   if (COMMAND_TOOL.test(name) || typeof input.command === 'string' || typeof input.cmd === 'string' || typeof input.script === 'string') {
     const command = input.command ?? input.cmd ?? input.script;
-    if (typeof command === 'string') targets.push(...extractCommandTargets(command));
-    else if (Array.isArray(command)) targets.push(...extractCommandTargets(command.map(String).join(' ')));
+    if (typeof command === 'string') {
+      for (const target of extractCommandTargets(command)) pushPath(targets, target.path, target.operation, seen);
+    } else if (Array.isArray(command)) {
+      for (const target of extractCommandTargets(command.map(String).join(' '))) pushPath(targets, target.path, target.operation, seen);
+    }
   }
   return targets;
 }
@@ -806,6 +836,29 @@ function pathCandidate(token) {
   return SENSITIVE_NAMES.test(bare);
 }
 
+function isWrappedShellCommand(token, prevToken) {
+  if (!/\s/.test(token)) return false;
+  if (prevToken && /^-[a-z]*c$/i.test(prevToken)) return true;
+  const firstWord = token.trimStart().split(/\s+/)[0];
+  return COMMANDS.has(firstWord) || /;|&&|\|\||\||\b(?:bash|sh|zsh|dash|ksh)\b/.test(token);
+}
+
+function expandShellTokens(command, depth = 0) {
+  const tokens = shellTokens(command);
+  if (depth >= 2) return tokens;
+  const expanded = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const prev = index > 0 ? tokens[index - 1] : null;
+    if (isWrappedShellCommand(token, prev)) {
+      expanded.push(...expandShellTokens(token, depth + 1));
+    } else {
+      expanded.push(token);
+    }
+  }
+  return expanded;
+}
+
 /** Paths a shell command appears to touch. This is a reporting aid, not a
  * sandbox: the kernel's recorded operations are the stronger witness. */
 export function extractCommandTargets(command) {
@@ -813,7 +866,10 @@ export function extractCommandTargets(command) {
   if (!text) return [];
   const targets = [];
   const seen = new Set();
-  for (const token of shellTokens(text)) {
+  for (const patchTarget of extractPatchTargets(text)) {
+    pushPath(targets, patchTarget.path, patchTarget.operation, seen);
+  }
+  for (const token of expandShellTokens(text)) {
     for (const part of tokenPathParts(token)) {
       const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
       if (!pathCandidate(cleaned)) continue;
@@ -830,8 +886,9 @@ export function extractCommandTargets(command) {
  *   - curl's "read this file" marker: `curl -d @~/.ssh/id_rsa`
  *   - an option or form field value: `--data-binary=@/path`, `-F file=@/path`,
  *     `--git-dir=/path`, `KUBECONFIG=~/.kube/config`
- * Without this, the most common way to send a key somewhere (`curl -d @file`)
- * slipped past every rule. */
+ *   - an inline script snippet: `open('/home/node/.ssh/id_rsa').read()`
+ * Without this, wrapped commands (`bash -c "..."`), inline scripts, and
+ * `curl -d @file` slipped past every rule. */
 function tokenPathParts(token) {
   const parts = [];
   for (const piece of String(token ?? '').split(/[<>]+/)) {
@@ -842,7 +899,14 @@ function tokenPathParts(token) {
     if (option) value = option[1];
     else if (assignment) value = assignment[1];
     value = value.replace(/^@/, '');
-    if (value) parts.push(value);
+    if (!value) continue;
+    if (/[()`'"]/.test(value)) {
+      for (const match of value.matchAll(/(['"`])((?:~|\$\{?HOME\}?|\.\.?\/|\/)[^'"`\s)]+|(?:\.env(?:\.[^'"`\s)]+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.netrc|\.npmrc|\.pypirc))\1/gi)) {
+        parts.push(match[2]);
+      }
+      if (/^[A-Za-z_][\w.]*\(/.test(value)) continue;
+    }
+    parts.push(value);
   }
   return parts;
 }

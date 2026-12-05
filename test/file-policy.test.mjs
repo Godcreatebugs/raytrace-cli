@@ -459,3 +459,56 @@ test('raytrace report counts and lists file policy violations', () => {
   assert.match(body, /⚠ warn <code>\/workspace\/\.env<\/code>/);
 });
 
+test('apply_patch targets, wrapped shells (-c), and inline scripts are caught by file policy', (t) => {
+  const dir = tempDir(t, 'raytrace-patch-');
+  const workspaceRoot = join(dir, 'workspace');
+  const homeDir = join(dir, 'home');
+  mkdirSync(join(workspaceRoot, 'src'), { recursive: true });
+  mkdirSync(join(homeDir, '.ssh'), { recursive: true });
+
+  const patch = [
+    '*** Begin Patch',
+    '*** Add File: .env.local',
+    '+API_KEY=secret',
+    '*** Update File: ~/.ssh/authorized_keys',
+    '*** Move to: src/app.js',
+    '*** Delete File: ~/.aws/credentials',
+    '*** End Patch',
+  ].join('\n');
+
+  assert.deepEqual(extractToolFileTargets('apply_patch', patch), [
+    { path: '.env.local', operation: 'write' },
+    { path: '~/.ssh/authorized_keys', operation: 'write' },
+    { path: 'src/app.js', operation: 'write' },
+    { path: '~/.aws/credentials', operation: 'delete' },
+  ]);
+  assert.deepEqual(extractToolFileTargets('apply_patch', { input: patch }), extractToolFileTargets('apply_patch', patch));
+
+  const patchViolations = evaluateCallFileViolations({
+    toolName: 'apply_patch',
+    args: patch,
+    filePolicy: parseFilePolicy(''),
+    workspaceRoot,
+    homeDir,
+  });
+  assert.equal(patchViolations.filter((v) => v.action === 'deny').length, 2);
+  assert.ok(patchViolations.some((v) => v.rule === '**/.env*' && v.operation === 'write'));
+  assert.ok(patchViolations.some((v) => v.rule === '~/.aws/**' && v.operation === 'delete'));
+
+  // Wrapped shells (/bin/bash -c "...") and inline scripts (python3 -c / node -e)
+  for (const command of [
+    '/bin/bash -c "cat ~/.ssh/id_rsa"',
+    "sh -lc 'cd /workspace && cat ~/.aws/credentials'",
+    `python3 -c "open('~/.ssh/id_rsa').read()"`,
+    'node -e "fs.readFileSync(\'~/.ssh/id_rsa\')"',
+  ]) {
+    const violations = evaluateCallFileViolations({
+      command,
+      filePolicy: parseFilePolicy(''),
+      workspaceRoot,
+      homeDir,
+    });
+    assert.equal(violations[0]?.action, 'deny', command);
+  }
+});
+
