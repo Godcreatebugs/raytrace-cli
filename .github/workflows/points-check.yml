@@ -1,10 +1,13 @@
 # Fails a pull request until it claims points in its description and a
 # maintainer confirms them with a points:N label (CONTRIBUTING.md, Internship
-# challenge). Maintainers listed in .github/leaderboard.json and bots pass.
+# challenge), and while its author isn't assigned to an issue it links (the
+# /claim rule, .github/claims.json). Maintainers in .github/leaderboard.json
+# and bots pass.
 #
 # pull_request_target with the base branch checked out (the default): the
-# check script comes from main, never from the PR, and only the event payload
-# is read. No PR code is checked out or run, and the token is read-only.
+# check script comes from main, never from the PR. It reads the event payload
+# and the linked issues through the API. No PR code is checked out or run, and
+# the token is read-only.
 name: Points
 
 on:
@@ -13,6 +16,8 @@ on:
 
 permissions:
   contents: read
+  issues: read
+  pull-requests: read
 
 concurrency:
   group: points-${{ github.event.pull_request.number }}
@@ -30,3 +35,5 @@ jobs:
         with:
           node-version: '24'
       - run: node .github/scripts/points-check.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

@@ -24,6 +24,8 @@ answer and a short recap of the run.
 - **Find a session again:** click a day in the calendar, or add
   `?box=<sandbox id>` to see a single sandbox's prompts.
 - **Spot the expensive ones:** the cost and tool-call count are on every row.
+- **See what was hidden:** if any secrets turned up in a prompt's requests,
+  the row says how many were redacted (see below).
 
 ## Tool calls: how the agent got there
 
@@ -150,6 +152,38 @@ changes, refused edits, reads, and commands that named them.
 
 Every sandbox, grouped by the machine it runs on, with what was asked in each.
 Destroyed sandboxes stay listed, because their evidence outlives them.
+
+## Secrets stay out of your traces
+
+Agents see a lot of secrets: a token you paste into a prompt, an API key a
+command prints, a password in a config file they read. RayTrace masks them
+before anything is saved, so they never land in the database, the dashboard,
+exports or uploads. Each one becomes a short label that says what it was, for
+example `[REDACTED:github_token]`, so the trace still makes sense.
+
+`raytrace export` masks again on the way out, so traces recorded before this
+feature (or with masking turned off) don't leak secrets when you export them.
+
+What gets masked:
+
+- Common key formats: GitHub, AWS, OpenAI, Anthropic, Stripe and Slack tokens,
+  JWTs, `Authorization` headers and private key files.
+- Long random-looking values right after words like `key`, `token`, `secret`
+  or `password` (`API_KEY=...`). Everyday settings such as `max_tokens=4096`
+  are left alone.
+- The exact values in your project's `.env` file.
+
+Git commit hashes and UUIDs are never touched. You can change the behaviour in
+`~/.raytrace/config.env`, then `raytrace stop && raytrace start`:
+
+| Setting | What it does |
+|---|---|
+| `RAYTACE_REDACT=off` | Turns masking off, handy when you are debugging locally. |
+| `RAYTACE_REDACT_PATTERNS=<file>` | Masks your own patterns too: a JSON list of regular expressions, or of `{ "type": "ticket", "pattern": "TKT-\\d+" }`. |
+| `RAYTACE_REDACT_ENV_FILES=<a,b>` | Which `.env` files to read values from (default: `.env`). |
+
+A setting that can't be read is skipped with a warning in the proxy log, so a
+typo never stops recording.
 
 ## AI features, on your own key
 

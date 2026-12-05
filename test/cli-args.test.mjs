@@ -21,8 +21,8 @@ function run(t, args) {
 
 for (const args of [
   ['status', '--purge'], ['start', '--no-claude-code'], ['stop', '--yes'],
-  ['open', '--openrouter-key', 'example'], ['doctor', '--no-start'],
-  ['setup', '--purge'], ['uninstall', '--no-start'], ['status', 'extra'],
+  ['open', '--openrouter-key', 'example'], ['doctor', '--no-start'], ['doctor', 'extra'],
+  ['doctor', '--json', 'extra'], ['setup', '--purge'], ['uninstall', '--no-start'], ['status', 'extra'],
   ['auth', 'login', 'extra', '--x'], ['auth', 'status', 'extra'],
   ['auth', 'logout', '--yes'], ['key', '--remove'], ['key', 'openrouter', 'extra'],
   ['key', '--url', 'http://127.0.0.1:11434/v1'],

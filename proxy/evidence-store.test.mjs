@@ -184,6 +184,39 @@ test('divergence() and descendants() give the dashboard its proposed-vs-observed
   assert.ok(children.every((c) => c.parent_call_id === 'call_1'));
 }));
 
+test('fileTargetsForCalls reads recorded file operations for accepted attributions', () => withStore((store) => {
+  captureDemo(store);
+  observeDemo(store);
+  const process = one(store, 'SELECT id, sandbox_id FROM runtime_processes WHERE pid = 108');
+  store.db.prepare(`INSERT INTO runtime_events
+    (id, sandbox_id, process_id, stream_id, stream_sequence, event_kind, observed_at_ns, received_at_ms, tid, payload_json, decoder_version)
+    VALUES ('ev-sc-1', ?, ?, 'test-stream', 1, 'syscall_enter', '1000', 1000, 108,
+      '{"syscall_number":257,"syscall_name":"openat"}', 'test')`)
+    .run(process.sandbox_id, process.id);
+  store.db.prepare(`INSERT INTO runtime_syscall_calls
+    (id, sandbox_id, process_id, tid, syscall_name, syscall_number, entry_event_id, arguments_json, outcome, correlation_status, normalizer_version)
+    VALUES ('sc-1', ?, ?, 108, 'openat', 257, 'ev-sc-1', '{}', 'unknown', 'entry_only', 'test')`)
+    .run(process.sandbox_id, process.id);
+  store.db.prepare(`INSERT INTO file_operation_targets
+    (id, syscall_call_id, sandbox_id, target_role, observed_path, resolution_status)
+    VALUES ('target-1', 'sc-1', ?, 'target', '/workspace/.env', 'runtime_resolved')`)
+    .run(process.sandbox_id);
+
+  const found = store.fileTargetsForCalls(['call_1'], { sessionId: SESSION });
+  assert.deepEqual([...found.keys()], ['call_1']);
+  assert.deepEqual(found.get('call_1'), [{
+    id: 'target-1',
+    target_role: 'target',
+    supplied_path: null,
+    observed_path: '/workspace/.env',
+    base_path: null,
+    resolution_status: 'runtime_resolved',
+    syscall_name: 'openat',
+    outcome: 'unknown',
+  }]);
+  assert.deepEqual(store.fileTargetsForCalls(['call_1'], { sessionId: 'rtp-other' }), new Map());
+}));
+
 test('an unobserved call reads as not executed, never as failed', () => withStore((store) => {
   captureDemo(store);
   const [row] = store.divergence(['e1']);

@@ -21,7 +21,7 @@ Commands for running RayTrace locally on your machine (proxy, Claude Code hook, 
 | `raytrace stop` | Stop the local RayTrace daemon. |
 | `raytrace status` | Show local proxy status, hook state, and data directory. |
 | `raytrace open` | Open the local dashboard in your browser and sign it in. |
-| `raytrace doctor` | Check Node, settings, Claude Code hook, proxy, bridge, and local VM prerequisites. |
+| `raytrace doctor [--json]` | Check Node, settings, Claude Code hook, proxy, bridge, and local VM prerequisites (`--json` prints checks and problem count as JSON). |
 | `raytrace uninstall [--purge] [--yes]` | Stop RayTrace and remove the Claude Code hook. `--purge` also removes `~/.raytrace` and the local Lima VM. |
 | `raytrace --version` (`-v`) | Print the installed CLI version. |
 
