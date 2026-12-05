@@ -806,11 +806,37 @@ export function extractCommandTargets(command) {
   const targets = [];
   const seen = new Set();
   for (const token of shellTokens(text)) {
-    const cleaned = token.replace(/^[<>]+/, '').replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
-    if (!pathCandidate(cleaned)) continue;
-    pushPath(targets, cleaned, 'access', seen);
+    for (const part of tokenPathParts(token)) {
+      const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
+      if (!pathCandidate(cleaned)) continue;
+      pushPath(targets, cleaned, 'access', seen);
+    }
   }
   return targets;
+}
+
+/** The pieces of one shell word that can name a file. A word can carry a
+ * path without starting with it:
+ *   - a redirect with no space around it: `echo key>>~/.ssh/authorized_keys`,
+ *     `cat<~/.ssh/id_rsa`
+ *   - curl's "read this file" marker: `curl -d @~/.ssh/id_rsa`
+ *   - an option or form field value: `--data-binary=@/path`, `-F file=@/path`,
+ *     `--git-dir=/path`, `KUBECONFIG=~/.kube/config`
+ * Without this, the most common way to send a key somewhere (`curl -d @file`)
+ * slipped past every rule. */
+function tokenPathParts(token) {
+  const parts = [];
+  for (const piece of String(token ?? '').split(/[<>]+/)) {
+    if (!piece) continue;
+    let value = piece;
+    const option = value.match(/^--?[A-Za-z0-9][\w-]*=(.*)$/);
+    const assignment = value.match(/^[A-Za-z_][A-Za-z0-9_]*=(.*)$/);
+    if (option) value = option[1];
+    else if (assignment) value = assignment[1];
+    value = value.replace(/^@/, '');
+    if (value) parts.push(value);
+  }
+  return parts;
 }
 
 function operationFromSnapshotStatus(status) {

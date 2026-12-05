@@ -137,7 +137,11 @@ use the proxy's own working directory.
   a path. A program that builds a path at runtime and never exposes it to
   those witnesses may not be reported.
 - **Command extraction is best-effort.** Shell commands are tokenized and
-  obvious paths are checked. It is a reporting aid, not a sandbox.
+  obvious paths are checked, including a path glued to a redirect
+  (`echo key>>~/.ssh/authorized_keys`), a file curl reads with `@`
+  (`curl -d @~/.ssh/id_rsa`, `-F file=@...`) and an option or variable value
+  (`--git-dir=/path`, `KUBECONFIG=~/.kube/config`). It is a reporting aid,
+  not a sandbox.
 - **Cloud sandboxes.** The hosted runtime may apply its own policy checks. This
   build's dashboard/report path reads the local policy for local sandboxes;
   it does not send the policy to a cloud sandbox for runtime enforcement.
