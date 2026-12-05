@@ -3,9 +3,12 @@
 The file access policy lets a project say which paths an agent should not
 touch. It is the file-system counterpart of the egress firewall.
 
-**This build is warn-only.** A matching `deny` rule is shown in the dashboard
-and in `raytrace report`, but it does not block the operation. Enforcement in
-local sandboxes (mounts, hooks, gVisor checks) is a separate piece of work.
+A `deny` rule is reported in the dashboard and in `raytrace report`, and in a
+**local** sandbox it is also enforced: the Claude Code hook refuses the call
+(reads included), the project file is locked read-only on the host, and the
+file is left out of the pack. `warn` only reports. Cloud sandboxes filter the
+upload and report; they do not receive the policy (see
+[Where enforcement stops](#where-enforcement-stops)).
 
 ## Discovery
 
@@ -129,17 +132,77 @@ The proxy resolves the policy from the local sandbox's project root and
 evaluates recorded sandbox paths (`/workspace/...`) against it. It does not
 use the proxy's own working directory.
 
+## Enforcement in a local sandbox
+
+`raytrace sandbox create --local` (and every later `raytrace sandbox start`)
+reads the policy and applies it before the agent runs.
+
+**The decision is the matcher's.** RayTrace does not scan for `deny` rules on
+its own: every path it enforces is run through `evaluateFileAccess()`, the same
+function the dashboard uses. Rule order is therefore identical in both places.
+An `allow` above a `deny` is an exception the sandbox honours; a `deny` above
+an `allow` cannot be undone by a later rule, and no mount or lock is built
+from the later rule.
+
+Enforcement has three layers:
+
+1. **The hook (all file tools).** A denied path is refused for `Read`, `Write`,
+   `Edit`, `NotebookEdit`, and the other file tools. A Bash command that names
+   a denied path is not run. The message says the file policy refused it and
+   to change the rule rather than try another spelling.
+2. **The host lock.** A denied *project file* is locked read-only and
+   immutable (`chattr +i`) on the host, so a program started inside the
+   sandbox cannot write, replace, rename or delete it. Like the existing
+   `raytrace sandbox files --restrict` list, the lock is put on while the
+   sandbox is stopped, so for a running sandbox it takes effect from its next
+   start. The hook refuses the call immediately either way.
+3. **The pack.** Denied project files are not copied into the sandbox at all,
+   and a cloud upload leaves them out the same way.
+
+`deny` rules on the sandbox home map to its own home, not the host's:
+`~/.ssh/**` becomes `/home/node/.ssh` inside the sandbox and never depends on
+which home directory this machine has. An `allow` above it, such as
+`~/.ssh/known_hosts`, is passed along as an exception.
+
+A rule with `operations: [read]` is enforced by the hook for reads only and
+does not lock the file, because writing it is still allowed. A rule that names
+a path the sandbox cannot see (for example `/etc/**`) is still reported, but
+there is nothing to lock or mount.
+
+## Where enforcement stops
+
+Enforcement is honest about what it can hold:
+
+- **Claude Code only.** The hook is a Claude Code hook. Another agent, or a
+  program run outside the hook, is not refused. The host lock still protects
+  the project files that were locked, and the recorder still reports the
+  operation.
+- **A path built at runtime is reported, not stopped.** The Bash check reads
+  the command text. `p=~; cat "$p/.ssh/id_rsa"` names no denied path in any
+  spelling the hook can see, so it runs; the recorder sees the read and the
+  dashboard reports it as a violation.
+- **No gVisor check.** A denied file is a hook refusal and, where possible, an
+  immutable host file. There is no kernel-level file-access policy inside the
+  sandbox.
+- **New files need a directory rule.** A rule with a literal directory
+  (`secrets/**`) refuses new files under it, because the hook matches the
+  directory. A rule that only names a glob (`**/*.pem`) is enforced for the
+  files that existed when the sandbox was created or last started; a new
+  matching file is reported, not refused.
+- **Cloud sandboxes.** The policy is applied when the project is packed, so
+  denied files never reach the upload. The hosted runtime does not receive the
+  rules, so there is no runtime refusal or lock there; the dashboard and
+  `raytrace report` still show the violations from recorded operations.
+
 ## Limits
 
-- **Warn-only.** No operation is blocked in this build.
 - **Recorded operations only.** A violation needs a recorded file target, a
   tool argument that names a path, a snapshot change, or a command that names
   a path. A program that builds a path at runtime and never exposes it to
   those witnesses may not be reported.
 - **Command extraction is best-effort.** Shell commands are tokenized and
-  obvious paths are checked. It is a reporting aid, not a sandbox.
-- **Cloud sandboxes.** The hosted runtime may apply its own policy checks. This
-  build's dashboard/report path reads the local policy for local sandboxes;
-  it does not send the policy to a cloud sandbox for runtime enforcement.
-- **Deny is a label here.** `deny` means "this is a violation worth showing
-  prominently", not "the sandbox refused it".
+  obvious paths are checked. It is a reporting aid and a coarse refusal, not a
+  sandbox.
+- **Deny is prevention, not a security boundary.** Treat it as a guardrail
+  that stops an agent from wandering, not as a containment guarantee against
+  hostile code. Use a sandbox you do not mind losing for that.

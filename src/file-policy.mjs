@@ -2,10 +2,10 @@
  * File access policy (`.raytrace/files.yaml`), issue #177.
  *
  * This module is the shared, dependency-free core for the policy format and
- * the canonical matcher. It is deliberately warn-only in this slice: a match
- * returns `allow`, `warn`, or `deny`, and callers decide whether they can
- * enforce it. The dashboard and `raytrace report` use it to report recorded
- * file operations; no mount, hook, or sandbox behaviour is changed here.
+ * the canonical matcher. A match returns `allow`, `warn`, or `deny`; this
+ * module decides nothing further. The dashboard and `raytrace report` use it
+ * to report recorded file operations, and the local sandbox turns its answers
+ * into hook refusals, host locks, and pack exclusions (file-policy-enforce.mjs).
  *
  * A policy is ordered. The first matching rule wins, so a narrow `allow` can
  * sit above a broad `deny`. Built-in defaults are evaluated after user rules

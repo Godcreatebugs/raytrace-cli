@@ -27,7 +27,7 @@ import { isLocal, localSandboxes, promptsLink, registry, sandboxName } from './l
 import { install, paths } from './paths.mjs';
 import { openTerminal, shellQuote } from './terminal.mjs';
 import { AGENTS } from './agents.mjs';
-import { checkId, connectRepo, creditPlan, isCreditRefusal, listProject, liveSandboxes, packArchive, parseInheritScopes, repoRoot, upload, validateSize } from './sandbox.mjs';
+import { checkId, connectRepo, creditPlan, isCreditRefusal, listProject, liveSandboxes, packArchive, parseInheritScopes, policyProject, repoRoot, upload, validateSize } from './sandbox.mjs';
 import { ACCOUNT_URL, githubRepo, localRepo, pushPrefix } from './github.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -435,9 +435,11 @@ async function createSandbox({ path, name, size, local = false, install_lima: in
   let archive = null;
   let listed = '';
   if (root) {
-    const { files, skipped, total } = listProject(root);
+    const listing = policyProject(root, listProject(root));
+    const { files, skipped, total } = listing;
     listed = `Uploaded ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root}.`
-      + (skipped.length ? ` Not uploaded (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}.` : '');
+      + (skipped.length ? ` Not uploaded (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}.` : '')
+      + (listing.excludedByPolicy?.length ? ` Excluded by .raytrace/files.yaml: ${listing.excludedByPolicy.length}.` : '');
     step(`Packing ${files.length} files from ${root}`);
     archive = await packArchive(root, files);
   }

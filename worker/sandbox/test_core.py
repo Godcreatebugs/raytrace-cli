@@ -300,7 +300,7 @@ class CommandLineTests(unittest.TestCase):
                     mock.patch.object(mechanics, '_volume_mount_optional', return_value=None), \
                     mock.patch.object(mechanics, 'remember'), \
                     mock.patch.object(mechanics, 'GUARDRAILS', gdir), \
-                    mock.patch.object(mechanics, 'guardrails', side_effect=lambda sid, st, restricted=None, watched=None, blocked=None: applied.append((sid, restricted, watched, blocked))):
+                    mock.patch.object(mechanics, 'guardrails', side_effect=lambda sid, st, restricted=None, watched=None, blocked=None, **kw: applied.append((sid, restricted, watched, blocked))):
                 out = mechanics.branch(SID, child, workspace_mode='live', inherit_env=False)
             self.assertEqual(out['container_id'], 'cid')
             labels = mk.call_args.args[1]
@@ -321,7 +321,7 @@ class CommandLineTests(unittest.TestCase):
                 if any('app.py' in str(arg) for arg in command):
                     order.append('file_override')
                 return b''
-            def fake_guardrails(sid, st, restricted=None, watched=None, blocked=None):
+            def fake_guardrails(sid, st, restricted=None, watched=None, blocked=None, **kw):
                 order.append(('guardrails', restricted, blocked))
                 return {}
             with mock.patch.object(mechanics, 'inspect', return_value={'Config': {'Image': 'img'}, 'State': {'Running': False}}), \
@@ -397,6 +397,54 @@ class CommandLineTests(unittest.TestCase):
                 mock.patch('subprocess.run', return_value=mock.Mock(returncode=1)):
             mechanics.delete(SID)
         self.assertEqual(cleaned, [SID])
+
+    def test_set_guardrails_accepts_the_file_policy_lists(self):
+        state = {'State': {'Running': True}}
+        with mock.patch.object(mechanics, 'guardrails', return_value={}) as applied:
+            mechanics.set_guardrails(SID, state, {
+                'restricted': ['notes.md'],
+                'denied': ['secrets', '/home/node/.ssh'],
+                'allowed': ['/home/node/.ssh/known_hosts'],
+                'deniedOperations': [{'path': 'config/prod.json', 'operations': ['read']}],
+                'denyOutsideWorkspace': True,
+            })
+        args = applied.call_args.args
+        self.assertEqual(args[2], ['notes.md'])
+        self.assertEqual(args[5], ['secrets', '/home/node/.ssh'])
+        self.assertEqual(args[6], ['/home/node/.ssh/known_hosts'])
+        self.assertEqual(args[7], [{'path': 'config/prod.json', 'operations': ['read']}])
+        self.assertIs(args[8], True)
+
+    def test_set_guardrails_refuses_paths_outside_the_sandbox(self):
+        for denied in (['/etc/passwd'], ['../outside'], ['/home/node/../etc']):
+            with self.assertRaises(ValueError):
+                mechanics.set_guardrails(SID, {'State': {'Running': True}}, {'restricted': [], 'denied': denied})
+        with self.assertRaises(ValueError):
+            mechanics.set_guardrails(SID, {'State': {'Running': True}}, {
+                'restricted': [], 'deniedOperations': [{'path': 'a', 'operations': ['chmod']}],
+            })
+
+    def test_guardrails_stores_and_writes_the_policy_lists(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(mechanics, 'GUARDRAILS', Path(tmp)), \
+                mock.patch('subprocess.check_output', return_value=tmp), \
+                mock.patch.object(mechanics, 'lock', return_value=False) as lock, \
+                mock.patch.object(mechanics, 'write_as_root') as written, \
+                mock.patch.object(mechanics, 'present', return_value=True):
+            out = mechanics.guardrails(SID, {'State': {'Running': True}},
+                                       restricted=['notes.md'], denied=['secrets', '/home/node/.ssh'],
+                                       denied_operations=[{'path': 'config/prod.json', 'operations': ['read']}],
+                                       allowed=['/home/node/.ssh/known_hosts'], deny_outside_workspace=True)
+            kept = json.loads((Path(tmp) / (SID + '.json')).read_text())
+        self.assertEqual(kept['denied'], ['secrets', '/home/node/.ssh'])
+        self.assertTrue(kept['denyOutsideWorkspace'])
+        self.assertEqual(out['denied'], ['secrets', '/home/node/.ssh'])
+        # A denied project file is locked like a restricted one; the absolute
+        # home path is the hook's to refuse, not a file to lock.
+        locked = [call.args[1] for call in lock.call_args_list]
+        self.assertIn('secrets', locked)
+        self.assertNotIn('/home/node/.ssh', locked)
+        written.assert_called_once()
 
 
 class BridgeFrontTests(unittest.TestCase):
