@@ -64,3 +64,23 @@ test('a non-JSON client error retains its HTTP error without retrying', async t 
   } }), /HTTP 403/);
   assert.equal(attempts, 1);
 });
+
+test('repeated offset conflicts terminate instead of looping forever', async t => {
+  const options = await fixture(t);
+  let attempts = 0;
+  await assert.rejects(sendChunks({ ...options, send: async () => {
+    attempts++;
+    if (attempts > 6) throw new Error('unexpected extra request');
+    return Response.json({ code: 'upload_offset', offset: 0 }, { status: 409 });
+  } }), /repeatedly rejected the upload offset/);
+  assert.equal(attempts, 6);
+});
+
+test('invalid offsets and successful responses without progress fail clearly', async t => {
+  const options = await fixture(t);
+  for (const offset of [undefined, -1, 17, 1.5, '1']) {
+    await assert.rejects(sendChunks({ ...options, send: async () =>
+      Response.json({ code: 'upload_offset', offset }, { status: 409 }) }), /invalid upload offset/);
+  }
+  await assert.rejects(sendChunks({ ...options, send: async () => Response.json({ offset: 0 }) }), /unexpected upload offset/);
+});

@@ -129,6 +129,13 @@ export async function sendChunks({ url, key, sandbox, name, file, size, sha256, 
   const buffer = Buffer.alloc(CHUNK);
   let offset = 0;
   let failures = 0;
+  let offsetCorrections = 0;
+  const serverOffset = (value) => {
+    if (!Number.isSafeInteger(value) || value < 0 || value > size) {
+      throw new Error('Upload interrupted: server returned an invalid upload offset. Run it again to retry.');
+    }
+    return value;
+  };
   try {
     for (;;) {
       const { bytesRead } = await handle.read(buffer, 0, Math.min(CHUNK, size - offset), offset);
@@ -149,7 +156,12 @@ export async function sendChunks({ url, key, sandbox, name, file, size, sha256, 
         await new Promise((resolve) => { setTimeout(resolve, 500 * 2 ** failures); });
         continue;
       }
-      if (response.status === 409 && data.code === 'upload_offset') { offset = data.offset; onProgress(offset); continue; }
+      if (response.status === 409 && data.code === 'upload_offset') {
+        if (++offsetCorrections > RETRIES) throw new Error('Upload interrupted: server repeatedly rejected the upload offset. Run it again to retry.');
+        offset = serverOffset(data.offset);
+        onProgress(offset);
+        continue;
+      }
       if (response.status >= 500 && ++failures <= RETRIES) {
         await new Promise((resolve) => { setTimeout(resolve, 500 * 2 ** failures); });
         continue;
@@ -160,7 +172,12 @@ export async function sendChunks({ url, key, sandbox, name, file, size, sha256, 
       }
       failures = 0;
       if (data.complete) return data;
-      offset = data.offset;
+      const nextOffset = serverOffset(data.offset);
+      if (nextOffset <= offset || nextOffset > offset + bytesRead) {
+        throw new Error('Upload interrupted: server returned an unexpected upload offset. Run it again to retry.');
+      }
+      offsetCorrections = 0;
+      offset = nextOffset;
       onProgress(offset);
     }
   } finally {
