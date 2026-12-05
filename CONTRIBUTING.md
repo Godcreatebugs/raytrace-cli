@@ -141,14 +141,18 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
   pull requests split up to collect points, or generated changes nobody
   tested, get `points:0`. AI tools are fine; you are responsible for
   understanding and testing what you submit.
-- **Run the sandbox locally and attach before/after screenshots.** Passing unit
-  tests (or screenshots of `npm test`) are not enough on their own. For any
-  change affecting local sandboxes, runtime hooks, proxy/bridge, CLI behavior,
-  or the dashboard, run a real local sandbox (`raytrace sandbox create --local`
-  / `raytrace connect` / `raytrace open`) and attach **before and after
-  screenshots** to the pull request showing the real behavior before and after
-  your change. PRs missing real local verification where applicable may be
-  returned for changes or closed.
+- **Run the sandbox locally and attach before/after `.png` screenshots.**
+  Passing unit tests (or screenshots of `npm test`) are not enough on their
+  own. Every contributor pull request must:
+  1. Explain in the PR description **what was changed and how you solved it**.
+  2. Run a real local sandbox (`raytrace sandbox create --local` /
+     `raytrace connect` / `raytrace open`) and attach **distinct Before and
+     After `.png` screenshots** under `**Before:**` and `**After:**` in the PR
+     description showing the real behavior before and after your change.
+  The automated **PR Evidence** check ([`.github/workflows/pr-evidence.yml`](.github/workflows/pr-evidence.yml))
+  posts a bot comment and fails CI until both the explanation and the before/after
+  `.png` screenshots are attached (maintainers may apply `evidence:skip` for
+  pure docs/typo PRs where screenshots don't apply).
 - A `points:N` label on a pull request always wins. Link the issue with
   `Closes #N` or `Part of #N`.
 - Pull requests merged from December 3, 2026 count. Maintainers' pull
@@ -156,6 +160,8 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
   say on points.
 
 The check is [`.github/workflows/points-check.yml`](.github/workflows/points-check.yml).
+PR evidence (explanation + before/after `.png` screenshots) is enforced by
+[`.github/workflows/pr-evidence.yml`](.github/workflows/pr-evidence.yml).
 Claims are handled by [`.github/workflows/claims.yml`](.github/workflows/claims.yml)
 (settings in [`.github/claims.json`](.github/claims.json)).
 Stale pull requests are auto-closed by [`.github/workflows/stale-prs.yml`](.github/workflows/stale-prs.yml)
@@ -196,12 +202,13 @@ something that isn't listed, open an issue before a large pull request.
 3. Add or update tests when you change behavior. CLI tests live in `test/`,
    proxy tests next to the files they cover in `proxy/`.
 4. Run `npm test`, `npm run typecheck`, and `npm run build`.
-5. For any change that touches local sandboxes, runtime hooks, proxy/bridge,
-   CLI commands, or the dashboard, run the sandbox locally and capture **before
-   and after screenshots** showing the real behavior working end-to-end
-   (unit-test screenshots alone are not enough).
-6. Open a pull request that says what changed and why, links the issue, and
-   attaches your before/after screenshots.
+5. Run the sandbox locally (`raytrace sandbox create --local` /
+   `raytrace connect` / `raytrace open`) and capture **Before** and **After**
+   `.png` screenshots showing the real behavior working end-to-end (unit-test
+   screenshots alone are not enough).
+6. Open a pull request that explains **what changed and how you solved it**,
+   links the issue, and attaches your **Before** and **After** `.png`
+   screenshots under `**Before:**` and `**After:**` (enforced by CI).
 7. Fill in the template's **Points** section with the points you claim and
    why. A pull request without it will be closed (see
    [Internship challenge](#internship-challenge-)).

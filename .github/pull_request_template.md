@@ -1,6 +1,6 @@
-## What changed and why
+## What changed and how I solved it
 
-<!-- What does this PR do, and why? Screenshots help for dashboard changes. -->
+<!-- Required (checked by CI): clearly explain what was changed, why, and how you solved the problem. -->
 
 Closes #<!-- issue number, or write "Part of #N" if it does only part of a feature -->
 
@@ -21,17 +21,18 @@ Standalone test-only PRs earn 0 points and are against the rules. Reply to reque
 
 <!-- How you tested it: the tests you added and the commands you ran (npm test, npm run typecheck, npm run build). -->
 
-### Local sandbox verification (before & after screenshots)
+### Local sandbox verification (Before & After `.png` screenshots — required by CI)
 
-<!-- Required for sandbox, runtime/hook, proxy/bridge, CLI, and dashboard changes:
+<!-- Required (checked by the PR Evidence bot/CI):
 run a real local sandbox (`raytrace sandbox create --local` / `raytrace connect` / `raytrace open`)
-and attach before and after screenshots showing the real behavior. Passing unit-test screenshots alone are not sufficient. -->
+and attach distinct `.png` screenshots under Before and After showing the real behavior.
+Drag-and-drop `.png` uploads into GitHub's PR editor work. Unit-test screenshots alone are not sufficient. -->
 
 **Before:**
-<!-- Attach screenshot of the behavior before your change -->
+<!-- Attach Before `.png` screenshot showing the prior / broken behavior -->
 
 **After:**
-<!-- Attach screenshot of the behavior after your change -->
+<!-- Attach After `.png` screenshot showing the fixed / new behavior -->
 
 ---
 

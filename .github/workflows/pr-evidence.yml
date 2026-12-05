@@ -1,0 +1,39 @@
+# Fails a contributor pull request (opened on or after .github/stale-prs.json
+# `from`) and posts a bot comment until the PR description explains what
+# changed and how it was solved, and attaches distinct Before and After PNG
+# screenshots from running the sandbox locally.
+#
+# Maintainers (.github/leaderboard.json), bots, PRs opened before `from`, and
+# PRs with the `evidence:skip` label pass automatically.
+#
+# Uses pull_request_target with the base branch checked out so the check script
+# always comes from main and never executes PR code.
+name: PR Evidence
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: pr-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    name: Before and after evidence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node .github/scripts/pr-evidence.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
