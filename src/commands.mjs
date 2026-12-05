@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { install, paths } from './paths.mjs';
 import { portOf, proxyEnv, readConfig, writeConfig } from './config.mjs';
 import { checkRunningPid, dashboardLink, healthy, portInUse, PROXY_API, proxyApi, runningPid, start, status, stop } from './proxy-process.mjs';
@@ -336,10 +337,10 @@ export async function codex(args) {
 // ------------------------------------------------------------------ hook
 
 /** Called by Claude Code on each hook event; must stay fast and silent. */
-export async function hook(agent) {
+export async function hook(agent, { hookPath = paths.hook, load = (specifier) => import(specifier) } = {}) {
   if (agent !== 'claude-code') return;
   try { process.env.RAYTACE_PORT = String(portOf(readConfig())); } catch { /* default port */ }
-  await import(paths.hook);
+  await load(pathToFileURL(hookPath).href);
 }
 
 // ------------------------------------------------------------------ uninstall
