@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
+import { isAgyRequest, isGeminiRequest, normalizeGeminiExchange } from './gemini-adapter.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
 import { providerConfig, routeRequest, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
@@ -461,8 +462,8 @@ const server = createServer(async (req, res) => {
   if (!trustedRequest(req, allowedOrigins)) {
     res.writeHead(403); return res.end('Untrusted dashboard origin or host.');
   }
-  const fromAgent = req.headers.authorization || req.headers['x-api-key'] || req.headers['anthropic-version'];
-  if (dashboardDir && req.method === 'GET' && !fromAgent && !req.url?.startsWith('/raytace/') && !req.url?.startsWith('/v1/')) {
+  const fromAgent = req.headers.authorization || req.headers['x-api-key'] || req.headers['x-goog-api-key'] || req.headers['anthropic-version'] || req.headers['x-raytace-agent'];
+  if (dashboardDir && req.method === 'GET' && !fromAgent && !req.url?.startsWith('/raytace/') && !req.url?.startsWith('/v1/') && !req.url?.startsWith('/v1beta/') && !req.url?.startsWith('/gemini/') && !req.url?.startsWith('/agy/')) {
     try { return await serveDashboard(req, res); }
     catch { res.writeHead(404); return res.end('Dashboard not built.'); }
   }
@@ -1004,8 +1005,12 @@ const server = createServer(async (req, res) => {
   const spanId = randomUUID();
   const sessionId = req.headers['x-raytace-session-id'];
   const sessionStartedAt = req.headers['x-raytace-session-started-at'];
-  const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rtp-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
+  const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rt[pf]-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
     ? { session_id: sessionId, session_started_at: new Date(sessionStartedAt).toISOString() } : fallbackSession;
+  const routePath = (req.url || '').split('?')[0];
+  const agy = isAgyRequest(req, routed.payload, selectedProvider);
+  const gemini = agy || isGeminiRequest(req, routed.payload, selectedProvider);
+  const agentName = agy ? 'agy' : gemini ? 'gemini' : null;
   const requestPayload = routed.payload;
   const upstreamAbort = new AbortController();
   res.once('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
@@ -1040,14 +1045,31 @@ const server = createServer(async (req, res) => {
     }
     if (req.url === '/v1/chat/completions') responsePayload = normalizeChatCompletion(responsePayload);
     const replayHeaders = routed.headers;
-    if (requestPayload && responsePayload && req.url.endsWith('/responses') && response.ok) {
-      liveExchanges.set(spanId, { payload: requestPayload, response: responsePayload, provider: selectedProvider, route: req.url, upstreamUrl: routed.url, headers: replayHeaders });
+    if (requestPayload && responsePayload && routePath.endsWith('/responses') && response.ok) {
+      liveExchanges.set(spanId, { payload: requestPayload, response: responsePayload, provider: selectedProvider, route: routePath, upstreamUrl: routed.url, headers: replayHeaders });
       while (liveExchanges.size > 10) liveExchanges.delete(liveExchanges.keys().next().value);
       setTimeout(() => liveExchanges.delete(spanId), 30 * 60 * 1000).unref();
     }
     const completedAt = new Date().toISOString();
-    const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: responsePayload } });
-    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
+    let recorded = {
+      ...session,
+      ...(agentName ? { agent_name: agentName } : {}),
+      event_type: 'model.exchange',
+      trace_id: traceId,
+      span_id: spanId,
+      parent_span_id: req.headers['x-raytace-parent-span-id'] || null,
+      timestamp: started,
+      completed_at: completedAt,
+      provider: selectedProvider,
+      route: routePath,
+      method: req.method,
+      request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) },
+      response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) },
+    };
+    if (gemini) recorded = normalizeGeminiExchange(recorded, { rawRoute: req.url, agentName });
+    const computedMetrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: recorded.response?.payload } });
+    recorded.metrics = recorded.metrics ? { ...computedMetrics, ...recorded.metrics } : computedMetrics;
+    await record(recorded);
     // fetch decodes compressed bodies; original encoding/length no longer apply.
     if (streaming) return;
     const downstreamHeaders = Object.fromEntries(response.headers);
@@ -1059,7 +1081,7 @@ const server = createServer(async (req, res) => {
     // The client went away (e.g. Ctrl-C) and we stopped the upstream request on
     // purpose: that is a cancel, not a proxy error, and there is no one to answer.
     if (upstreamAbort.signal.aborted) { res.destroy(); return; }
-    await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
+    await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: routePath, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
     if (res.headersSent) { if (!res.writableEnded) res.destroy(); }
     else { res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
   }
@@ -1115,6 +1137,30 @@ function recordExit(row) {
   return db.recordProcessExit({ containerId: row.container_id, projectId: row.session_id ?? null, raw: row.raw,
     endedMs: row.ended_ms ?? null, exit_code: row.exit_code ?? null, signal: row.signal ?? null });
 }
-// Local sandboxes' Claude Code transcripts (raytrace sandbox create --local).
-startSandboxBridge({ dataDir, port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799), ingest: ingestFromSandbox });
+// Local sandboxes' Claude Code transcripts and bridged agent model requests (raytrace sandbox create --local).
+startSandboxBridge({
+  dataDir,
+  port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799),
+  ingest: ingestFromSandbox,
+  forwardModel: async ({ sandbox, createdAt, req, body, res }) => {
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
+      !['host', 'content-length', 'connection', 'x-raytace-sandbox-token'].includes(key)));
+    headers['x-raytace-session-id'] = sandbox;
+    headers['x-raytace-session-started-at'] = createdAt || new Date().toISOString();
+    const upstream = await fetch(`http://127.0.0.1:${server.address().port}${req.url}`, {
+      method: req.method,
+      headers,
+      body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : body,
+      duplex: 'half',
+    });
+    const outHeaders = Object.fromEntries(upstream.headers);
+    delete outHeaders['content-encoding'];
+    delete outHeaders['transfer-encoding'];
+    delete outHeaders['content-length'];
+    res.writeHead(upstream.status, outHeaders);
+    if (!upstream.body) { res.end(); return; }
+    for await (const chunk of upstream.body) res.write(chunk);
+    res.end();
+  },
+});
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { try { gvisorForwarder?.stop(); db.close(); } finally { process.exit(0); } });

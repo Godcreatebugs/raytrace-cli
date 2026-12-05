@@ -37,21 +37,66 @@ export function providerConfig(env = process.env) {
     openai: env.RAYTACE_OPENAI_UPSTREAM || 'https://api.openai.com',
     anthropic: env.RAYTACE_ANTHROPIC_UPSTREAM || 'https://api.anthropic.com',
     openrouter: (env.RAYTACE_OPENROUTER_UPSTREAM || 'https://openrouter.ai/api').replace(/\/$/, ''),
+    gemini: (env.RAYTACE_GEMINI_UPSTREAM || 'https://generativelanguage.googleapis.com').replace(/\/$/, ''),
+    agy: (env.RAYTACE_AGY_UPSTREAM || env.RAYTACE_GEMINI_UPSTREAM || 'https://generativelanguage.googleapis.com').replace(/\/$/, ''),
   } };
 }
 
+const AGY_DISTINCTIVE_TOOLS = new Set([
+  'write_to_file', 'replace_file_content', 'multi_replace_file_content',
+  'view_file', 'find_by_name', 'command_status', 'send_command_input',
+  'read_url_content', 'ask_permission', 'invoke_subagent',
+]);
+
+function payloadHasAgyTools(payload) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.tools)) return false;
+  for (const tool of payload.tools) {
+    if (Array.isArray(tool?.functionDeclarations)) {
+      if (tool.functionDeclarations.some((fn) => AGY_DISTINCTIVE_TOOLS.has(String(fn?.name ?? '').toLowerCase()))) return true;
+    }
+    const name = String(tool?.name ?? tool?.function?.name ?? '').toLowerCase();
+    if (AGY_DISTINCTIVE_TOOLS.has(name)) return true;
+  }
+  return false;
+}
+
 export function routeRequest(config, req, body) {
-  const anthropic = req.headers['anthropic-version'] || req.url?.startsWith('/v1/messages');
-  const provider = anthropic ? 'anthropic' : config.mode === 'openrouter' ? 'openrouter' : 'openai';
+  const rawUrl = req.url || '';
+  const routePath = rawUrl.split('?')[0];
+  const agyPrefix = routePath.startsWith('/agy/v1');
+  const geminiPrefix = !agyPrefix && routePath.startsWith('/gemini/v1');
+  const stripLen = agyPrefix ? '/agy'.length : geminiPrefix ? '/gemini'.length : 0;
+  const upstreamUrlPath = stripLen ? rawUrl.slice(stripLen) : rawUrl;
+  const upstreamRoutePath = stripLen ? routePath.slice(stripLen) : routePath;
   let payload = null;
   try { payload = JSON.parse(body); } catch { /* Native non-JSON requests pass through. */ }
-  let headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !['host', 'content-length', 'connection'].includes(key)));
+  const agentHeader = String(req.headers['x-raytace-agent'] ?? '').toLowerCase();
+  const upstreamHeader = String(req.headers['x-raytace-upstream'] ?? '').toLowerCase();
+  const geminiEndpoint = agyPrefix
+    || geminiPrefix
+    || upstreamRoutePath.startsWith('/v1beta/')
+    || /^\/v1\/models\/[^/]+:(?:streamG|g)enerateContent$/.test(upstreamRoutePath)
+    || upstreamHeader === 'gemini'
+    || upstreamHeader === 'agy';
+  const isAgyAgent = agyPrefix
+    || upstreamHeader === 'agy'
+    || agentHeader === 'agy'
+    || agentHeader === 'antigravity'
+    || agentHeader === 'antigravity-cli'
+    || payloadHasAgyTools(payload);
+  const anthropic = !geminiEndpoint && (req.headers['anthropic-version'] || upstreamRoutePath.startsWith('/v1/messages'));
+  const provider = geminiEndpoint ? (isAgyAgent ? 'agy' : 'gemini')
+    : anthropic ? 'anthropic'
+    : config.mode === 'openrouter' ? 'openrouter'
+    : (isAgyAgent && !upstreamRoutePath.startsWith('/v1/responses') && !upstreamRoutePath.startsWith('/v1/chat/completions') ? 'agy' : 'openai');
+  let headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
+    !['host', 'content-length', 'connection'].includes(key) && !key.startsWith('x-raytace-')));
   if (provider === 'openrouter') {
-    if (req.method !== 'POST' || !['/v1/responses', '/v1/chat/completions'].includes(req.url)) {
+    if (req.method !== 'POST' || !['/v1/responses', '/v1/chat/completions'].includes(upstreamRoutePath)) {
       throw new Error('OpenRouter routing supports POST /v1/responses and /v1/chat/completions only.');
     }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('OpenRouter requests require a JSON object.');
-    if (req.url === '/v1/responses' && (payload.store === true || payload.previous_response_id || payload.conversation)) {
+    if (upstreamRoutePath === '/v1/responses' && (payload.store === true || payload.previous_response_id || payload.conversation)) {
       throw new Error('OpenRouter requires full conversation history with store:false and no previous_response_id or conversation. Start a fresh session.');
     }
     // Native model names use the configured default; explicit aliases/IDs select a model.
@@ -61,7 +106,7 @@ export function routeRequest(config, req, body) {
     // Never send the client's OpenAI/ChatGPT credentials or account headers to OpenRouter.
     headers = { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` };
   }
-  return { provider, payload, body, headers, url: `${config.upstreams[provider]}${req.url}` };
+  return { provider, payload, body, headers, url: `${config.upstreams[provider]}${upstreamUrlPath}` };
 }
 
 /**
