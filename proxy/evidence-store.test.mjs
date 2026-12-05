@@ -184,6 +184,39 @@ test('divergence() and descendants() give the dashboard its proposed-vs-observed
   assert.ok(children.every((c) => c.parent_call_id === 'call_1'));
 }));
 
+test('fileTargetsForCalls reads recorded file operations for accepted attributions', () => withStore((store) => {
+  captureDemo(store);
+  observeDemo(store);
+  const process = one(store, 'SELECT id, sandbox_id FROM runtime_processes WHERE pid = 108');
+  store.db.prepare(`INSERT INTO runtime_events
+    (id, sandbox_id, process_id, stream_id, stream_sequence, event_kind, observed_at_ns, received_at_ms, tid, payload_json, decoder_version)
+    VALUES ('ev-sc-1', ?, ?, 'test-stream', 1, 'syscall_enter', '1000', 1000, 108,
+      '{"syscall_number":257,"syscall_name":"openat"}', 'test')`)
+    .run(process.sandbox_id, process.id);
+  store.db.prepare(`INSERT INTO runtime_syscall_calls
+    (id, sandbox_id, process_id, tid, syscall_name, syscall_number, entry_event_id, arguments_json, outcome, correlation_status, normalizer_version)
+    VALUES ('sc-1', ?, ?, 108, 'openat', 257, 'ev-sc-1', '{}', 'unknown', 'entry_only', 'test')`)
+    .run(process.sandbox_id, process.id);
+  store.db.prepare(`INSERT INTO file_operation_targets
+    (id, syscall_call_id, sandbox_id, target_role, observed_path, resolution_status)
+    VALUES ('target-1', 'sc-1', ?, 'target', '/workspace/.env', 'runtime_resolved')`)
+    .run(process.sandbox_id);
+
+  const found = store.fileTargetsForCalls(['call_1'], { sessionId: SESSION });
+  assert.deepEqual([...found.keys()], ['call_1']);
+  assert.deepEqual(found.get('call_1'), [{
+    id: 'target-1',
+    target_role: 'target',
+    supplied_path: null,
+    observed_path: '/workspace/.env',
+    base_path: null,
+    resolution_status: 'runtime_resolved',
+    syscall_name: 'openat',
+    outcome: 'unknown',
+  }]);
+  assert.deepEqual(store.fileTargetsForCalls(['call_1'], { sessionId: 'rtp-other' }), new Map());
+}));
+
 test('an unobserved call reads as not executed, never as failed', () => withStore((store) => {
   captureDemo(store);
   const [row] = store.divergence(['e1']);
@@ -342,3 +375,50 @@ test('a process that re-execs shows the command that was matched, not its setup 
   assert.equal(one(store, 'SELECT count(*) n FROM runtime_processes WHERE pid = 240').n, 1, 'one process, two execs');
   assert.deepEqual(store.divergence(['e1'])[0].argv, ['/bin/bash', '-c', 'cd /workspace/demo-hook && npm test']);
 }));
+
+test('forgetSessions deletes call_assessments and search_events of the removed session without clearing shared caches', () => withStore((store) => {
+  const otherSession = 'rtp-' + 'e'.repeat(32);
+  store.recordExchange(exchange('e_keep', [ENV, PROMPT], [CALL], { session: SESSION }));
+  store.recordExchange(exchange('e_drop', [ENV, { role: 'user', type: 'message', content: 'drop this prompt' }],
+    [{ type: 'function_call', call_id: 'call_drop', name: 'exec_command', arguments: '{"cmd":"ls"}' }], { session: otherSession }));
+  store.putCallAssessment('k_keep', 'call_1', 'jev-1', { severities: [{ level: 0 }] });
+  store.putCallAssessment('k_drop', 'call_drop', 'jev-1', { severities: [{ level: 2 }] });
+  store.putCommandDescription('ls', 'listed files');
+  store.putExplanation('exp_shared', { hypotheses: [] });
+  store.recordProxyError({ trace_id: 't1', timestamp: new Date().toISOString(), provider: 'openai', route: '/v1/responses', error: 'err' });
+
+  assert.equal(store.forgetSessions([otherSession]), 1);
+  assert.ok(store.getCallAssessment('k_keep'));
+  assert.equal(store.getCallAssessment('k_drop'), null);
+  assert.equal(store.getCommandDescription('ls'), 'listed files');
+  assert.deepEqual(store.getExplanation('exp_shared'), { hypotheses: [] });
+  assert.equal(one(store, 'SELECT count(*) n FROM proxy_errors').n, 1);
+  assert.equal(one(store, 'SELECT count(*) n FROM search_events WHERE session_external = ?', otherSession).n, 0);
+  assert.ok(one(store, 'SELECT count(*) n FROM search_events WHERE session_external = ?', SESSION).n >= 1);
+}));
+
+test('reported_check flags signal-killed processes that report exit 0 and agrees on 128+signal', async () => {
+  await withStore((store) => {
+    captureDemo(store, { reported: HEADER(0, 0.3) });
+    const [candidate] = store.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId: SESSION });
+    const t = candidate.window_start + 100;
+    const top = store.recordProcessStart({ containerId: CONTAINER, projectId: SESSION, raw: exec(1, 108, 10, ['/bin/bash', '-c', 'cd /workspace/demo-hook && npm test'], '1000', t), startedMs: t });
+    store.attribute({ toolCallId: candidate.call_id, eventId: top.eventId, method: 'window', score: 1, windowStartMs: candidate.window_start, windowEndMs: candidate.window_end });
+    store.recordProcessExit({ containerId: CONTAINER, raw: { ...exit(2, 108, '1000', null, t + 300), signal: 9 }, endedMs: t + 300, exit_code: null, signal: 9 });
+    const [row] = store.divergence(['e1']);
+    assert.equal(row.status, 'failed');
+    assert.equal(row.error, 'killed by signal 9');
+    assert.equal(row.reported_check, 'exit_code_differs');
+    assert.equal(store.search({ q: 'kind:call' }).hits[0].exit_code, 137);
+  });
+  await withStore((store) => {
+    captureDemo(store, { reported: HEADER(137, 0.3) });
+    const [candidate] = store.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId: SESSION });
+    const t = candidate.window_start + 100;
+    const top = store.recordProcessStart({ containerId: CONTAINER, projectId: SESSION, raw: exec(1, 108, 10, ['/bin/bash', '-c', 'cd /workspace/demo-hook && npm test'], '1000', t), startedMs: t });
+    store.attribute({ toolCallId: candidate.call_id, eventId: top.eventId, method: 'window', score: 1, windowStartMs: candidate.window_start, windowEndMs: candidate.window_end });
+    store.recordProcessExit({ containerId: CONTAINER, raw: { ...exit(2, 108, '1000', null, t + 300), signal: 9 }, endedMs: t + 300, exit_code: null, signal: 9 });
+    const [row] = store.divergence(['e1']);
+    assert.equal(row.reported_check, 'agrees');
+  });
+});

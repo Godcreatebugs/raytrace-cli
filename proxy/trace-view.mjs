@@ -13,7 +13,10 @@ import { omitToolChunkIds, toolResultStatus, TOOL_RESULT_KINDS } from './tool-me
 import { requestMetrics } from './request-metrics.mjs';
 import { describeCommand } from './exec-narrative.mjs';
 import { detectBuildInstallClaims } from './build-install-claims.mjs';
+import { injectionSignals, toolResultText } from './injection-check.mjs';
 import { checkFileClaims } from './file-claims.mjs';
+import { evaluateCallFileViolations, loadFilePolicy } from '../src/file-policy.mjs';
+import { checkTestClaims } from './test-claims.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
 function toolKind(name) { const lower = name.toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
@@ -77,7 +80,18 @@ export function splitExchange(row, replayReason = () => undefined) {
   steps.push(event('model', `Exchange complete · ${row.response?.status || 'unknown'}`, `${row.request?.bytes || 0} B sent · ${row.response?.bytes || 0} B received`, completed, { response_status: response.status ?? null, http_status: row.response?.status ?? null, request_bytes: row.request?.bytes || 0, response_bytes: row.response?.bytes || 0, response_reasoning: response.reasoning ?? null }));
   return steps;
 }
-export async function readTraces(db, { includeHistory = false, evidence = true, replayReason = () => undefined, turnId = null, includeActivity = false } = {}) {
+export async function readTraces(db, {
+  includeHistory = false,
+  evidence = true,
+  replayReason = () => undefined,
+  turnId = null,
+  includeActivity = false,
+  filePolicy = undefined,
+  workspaceRoot = undefined,
+  homeDir = undefined,
+  projectRoot = undefined,
+  policyForSandbox = null,
+} = {}) {
   let rows = (turnId && db?.turnExchanges ? await db.turnExchanges(turnId) : await db.exchangeRows({ history: includeHistory })).map(omitToolChunkIds);
   const truncated=Boolean(turnId && rows.length>2000);
   if(turnId) rows=rows.slice(0,2000);
@@ -111,7 +125,8 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
             // What the call did, for the Tool column; null with its command
             // when only Jev can say (call-category.mjs resolveCategories).
             category: callCategory(item.name, args),
-            proposed: proposedCommand(args, item.name)
+            proposed: proposedCommand(args, item.name),
+            args,
           };
           origins.push(info);
           // Reused IDs inside one session cannot identify a result reliably.
@@ -137,6 +152,7 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         instructions:payload.instructions??payload.system??null,tools:payload.tools??[],
         context:evidenceFor(payload,row.span_id).filter(item=>item.kind!=='tool result')});
     }
+    if (row.redactions?.count) trace.redactions = (trace.redactions ?? 0) + row.redactions.count;
     const metrics = row.metrics || requestMetrics(row);
     trace.requests.push({ id: row.span_id, model: row.request?.payload?.model || 'unknown', startedAt: row.timestamp, completedAt: row.completed_at || null,
       ...metrics, input_tokens: metrics.input_tokens ?? metrics.input ?? null, output_tokens: metrics.output_tokens ?? metrics.output ?? null });
@@ -222,6 +238,28 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
     const sessionScope = { sessionId: trace.sandboxId || trace.id };
     const snapshots = await db.snapshotsForCalls(allCallIds, sessionScope);
     const activityFacts = db?.activityFactsForCalls ? await db.activityFactsForCalls(allCallIds, sessionScope) : new Map();
+    const fileTargets = db?.fileTargetsForCalls ? await db.fileTargetsForCalls(allCallIds, sessionScope) : new Map();
+    const toolContexts = db?.toolCallContexts ? db.toolCallContexts(allCallIds) : new Map();
+    let activeFilePolicy = filePolicy;
+    let activeWorkspaceRoot = workspaceRoot;
+    let activeHomeDir = homeDir;
+    if (activeFilePolicy === undefined && policyForSandbox) {
+      const resolved = await policyForSandbox(trace.sandboxId ?? null);
+      if (resolved && typeof resolved === 'object' && 'policy' in resolved) {
+        activeFilePolicy = resolved.policy;
+        if (resolved.workspaceRoot !== undefined) activeWorkspaceRoot = resolved.workspaceRoot;
+        if (resolved.homeDir !== undefined) activeHomeDir = resolved.homeDir;
+      } else {
+        activeFilePolicy = resolved ?? null;
+      }
+    }
+    if (activeFilePolicy === undefined) {
+      try { activeFilePolicy = loadFilePolicy({ projectRoot: projectRoot ?? process.cwd() }); }
+      catch { activeFilePolicy = null; }
+    }
+    const isSandboxTrace = /^rt[pf]-[a-f0-9]{32}$/.test(trace.sandboxId || '');
+    const policyWorkspaceRoot = activeWorkspaceRoot ?? (isSandboxTrace ? '/workspace' : (projectRoot ?? process.cwd()));
+    const policyHomeDir = activeHomeDir ?? (isSandboxTrace ? '/home/node' : undefined);
     const FILE_WRITERS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch)$/i;
     const factVerification = (origin, real) => {
       if (real && real.outcome !== 'not_executed') {
@@ -371,6 +409,25 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
     trace.callVerifications = traceOrigins.map((origin) => {
       const real = realFor(origin);
       const resolved = factVerification(origin, real);
+      const callDescendants = isUnique(origin) ? descendantsByCall.get(origin.call_id) ?? [] : [];
+      const callSnapshot = isUnique(origin) ? snapshots.get(origin.call_id) ?? null : null;
+      const callContext = isUnique(origin) ? toolContexts.get(origin.call_id) : null;
+      const callArgs = origin.args ?? callContext?.args ?? null;
+      const commandText = origin.kind === 'command'
+        ? (Array.isArray(real?.argv) && real.argv.length ? real.argv.join(' ') : origin.proposed)
+        : null;
+      const fileViolations = evaluateCallFileViolations({
+        command: commandText,
+        descendants: callDescendants,
+        toolName: origin.name,
+        args: callArgs,
+        fileTargets: isUnique(origin) ? fileTargets.get(origin.call_id) ?? [] : [],
+        activityFacts: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [],
+        snapshot: callSnapshot,
+        filePolicy: activeFilePolicy,
+        workspaceRoot: policyWorkspaceRoot,
+        homeDir: policyHomeDir,
+      });
       return {
         call_id: origin.call_id,
         exchange_id: origin.exchange_id,
@@ -399,8 +456,9 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         // would spend on every trace fetch, and the raw command stays beside it.
         description: origin.kind === 'command' ? describeCommand(origin.proposed) : null,
         ...executionFields(real),
-        descendants: isUnique(origin) ? descendantsByCall.get(origin.call_id) ?? [] : [],
-        snapshot: isUnique(origin) ? snapshots.get(origin.call_id) ?? null : null,
+        descendants: callDescendants,
+        snapshot: callSnapshot,
+        file_violations: fileViolations,
         // Where this call connected to, from host-observed network/dns facts
         // (hosted store only today), so exports can list destinations.
         network: [...new Set((isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [])
@@ -409,19 +467,37 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         ...(includeActivity ? { activity: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [] } : {}),
       };
     });
-    // Compare only with snapshots from earlier calls; later edits cannot
-    // corroborate a claim the model already made.
+    // Compare only with snapshots and calls from earlier exchanges; later
+    // runs cannot corroborate a claim the model already made.
     const preceding = [];
+    const precedingCalls = [];
+    const inSandbox = Boolean(trace.sandboxId) || trace.callVerifications.some((entry) => entry.kernel_confirmed || entry.status === 'not_executed');
     for (const step of trace.events) {
       if (step.title.startsWith('Tool call:')) {
         const call = trace.callVerifications.find((entry) => entry.exchange_id === step.exchange_id && entry.output_index === step.output_index);
+        if (call) precedingCalls.push({ exchangeId: step.exchange_id, call });
         if (call?.snapshot) preceding.push({ exchangeId: step.exchange_id, snapshot: call.snapshot });
       } else if (step.title === 'Model answer') {
         let raw; try { raw = JSON.parse(step.raw); } catch { continue; }
-        const warnings = checkFileClaims(extractText(raw), preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
+        const answerText = extractText(raw);
+        const warnings = checkFileClaims(answerText, preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
           Number.isFinite(Date.parse(entry.snapshot.taken_at)) && Date.parse(entry.snapshot.taken_at) <= Date.parse(step.time)).map((entry) => entry.snapshot));
         if (warnings.length) step.fileClaims = warnings;
+        const testWarnings = checkTestClaims(answerText, precedingCalls.filter((entry) => entry.exchangeId !== step.exchange_id).map((entry) => entry.call), inSandbox);
+        if (testWarnings.length) step.testClaims = testWarnings;
       }
+    }
+  }
+
+  // Text the agent read (a web page, a README, a file) can carry instructions
+  // aimed at the model. Flag the signs on each tool result so a reviewer can
+  // see what might have steered the agent (injection-check.mjs).
+  for (const trace of grouped.values()) {
+    for (const step of trace.events) {
+      if (!step.title?.startsWith('Tool result:')) continue;
+      let raw; try { raw = typeof step.raw === 'string' ? JSON.parse(step.raw) : step.raw; } catch { continue; }
+      const signals = injectionSignals(toolResultText(raw));
+      if (signals.length) step.injection = signals;
     }
   }
 

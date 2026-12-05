@@ -26,6 +26,7 @@ import { TOOL_RESULT_KINDS, toolResultFacts } from './tool-metadata.mjs';
 import { reportedOutcome, observedOutcome, combineOutcomes, payloadToText, extractFilePaths, pathsFromText, commandTextOf, clipText, runSearch, topFailureSignatures } from './search.mjs';
 import { failureSignature } from './failure-signature.mjs';
 import { callCategory } from './call-category.mjs';
+import { createRedactor } from './redact.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const toMs = (value) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : null; };
@@ -81,7 +82,15 @@ const PROCESS_FACTS = `
   EXISTS (SELECT 1 FROM runtime_events ev WHERE ev.process_id = p.id AND ev.event_kind = 'exec_succeeded') AS exec_ok,
   EXISTS (SELECT 1 FROM runtime_events ev WHERE ev.process_id = p.id AND ev.event_kind = 'exec_failed') AS exec_failed`;
 
-export function openEvidenceStore(file, { readOnly = false } = {}) {
+/**
+ * `redaction` configures the secret masking applied to everything the store
+ * writes (redact.mjs createRedactor options: enabled, envValues,
+ * extraPatterns). Prompts, tool arguments, tool results and recorded
+ * commands are masked before they reach the database, so nothing read back
+ * -- the dashboard, exports, uploads -- ever sees the original values.
+ */
+export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {}) {
+  const redactor = createRedactor(readOnly ? { enabled: false } : redaction);
   let journal = 'wal';
   let db;
   if (readOnly) {
@@ -199,7 +208,7 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
     const observed = observedOutcome(observedStatus.status);
     const outcome = combineOutcomes(reported, observed);
     const facts = resultItem != null ? toolResultFacts(resultItem) : { exitCode: null, wallMs: null };
-    const exitCode = proc?.exit_code ?? facts.exitCode ?? null;
+    const exitCode = proc?.exit_signal > 0 ? 128 + proc.exit_signal : (proc?.exit_code ?? facts.exitCode ?? null);
     const resultText = clipText(payloadToText(resultItem));
     const failed = outcome === 'failed';
     const errorText = failed ? clipText([observedStatus.error, resultText].filter(Boolean).join('\n'), 8000) : (observedStatus.error ?? null);
@@ -326,8 +335,24 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
     return id;
   }
 
-  function recordExchange(row) {
-    if (!row?.span_id) return;
+  /** The exchange with every secret in its payloads and headers masked,
+   * and how many were masked, by type. */
+  function redactExchange(row) {
+    const counts = {};
+    const take = (value) => {
+      const result = redactor.redactValue(value);
+      for (const [type, n] of Object.entries(result.counts)) counts[type] = (counts[type] ?? 0) + n;
+      return result.value;
+    };
+    const side = (part) => (part ? { ...part, payload: take(part.payload ?? null), headers: take(part.headers ?? null) } : part);
+    const redacted = { ...row, request: side(row.request), response: side(row.response) };
+    const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
+    return { row: redacted, redactions: count ? { count, counts } : null };
+  }
+
+  function recordExchange(input) {
+    if (!input?.span_id) return;
+    const { row, redactions } = redactExchange(input);
     const request = row.request?.payload ?? null;
     const response = row.response?.payload ?? null;
     const inputKey = Array.isArray(request?.input) ? 'input' : Array.isArray(request?.messages) ? 'messages' : null;
@@ -346,18 +371,21 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       insertExchange.run(row.span_id, turnId, sessionId, row.provider ?? 'unknown', request?.model ?? null, startedMs, completedMs,
         row.response?.status ?? null, putPayload(envelope), responseSha, asJson(row.metrics), row.route ?? null, row.method ?? null,
         request?.tools === undefined ? null : putPayload(request.tools), inputKey,
-        asJson({ trace_id: row.trace_id ?? null, parent_span_id: row.parent_span_id ?? null,
+        asJson({ trace_id: row.trace_id ?? null, parent_span_id: row.parent_span_id ?? null, ...(redactions ? { redactions } : {}),
           request: { headers: row.request?.headers ?? null, bytes: row.request?.bytes ?? null, sha256: row.request?.sha256 ?? null },
           response: { headers: row.response?.headers ?? null, bytes: row.response?.bytes ?? null, sha256: row.response?.sha256 ?? null } }));
 
       const answeredCalls = [];
       for (const [position, item] of items.entries()) {
         const payloadSha = putPayload(item);
-        insertContext.run(row.span_id, position, item?.role ?? null, item?.type ?? null, item?.call_id ?? null, payloadSha, previewOf(item));
+        const chatResult = inputKey === 'messages' && item?.role === 'tool' && typeof item.tool_call_id === 'string' && item.tool_call_id;
+        const resultId = chatResult || item?.call_id;
+        const kind = chatResult ? 'tool_result' : item?.type;
+        insertContext.run(row.span_id, position, item?.role ?? null, kind ?? null, resultId ?? null, payloadSha, previewOf(item));
         // A tool result the agent sends back is its report of what the call
         // did -- recorded on the call as a report, never as evidence.
-        if (item?.call_id && TOOL_RESULT_KINDS.includes(item?.type)) {
-          const call = selectAnsweredCall.get(item.call_id, sessionId, startedMs);
+        if (resultId && TOOL_RESULT_KINDS.includes(kind)) {
+          const call = selectAnsweredCall.get(resultId, sessionId, startedMs);
           if (call) { setReportedResult.run(payloadSha, call.id); answeredCalls.push(call.id); }
         }
       }
@@ -397,6 +425,8 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       timestamp: toIso(record.started_at_ms), completed_at: toIso(record.completed_at_ms),
       provider: record.provider, route: record.route, method: record.method,
       metrics: fromJson(record.metrics_json),
+      // Secrets masked in this exchange when it was recorded, by type.
+      redactions: transport.redactions ?? null,
       request: { headers: transport.request?.headers ?? null, bytes: transport.request?.bytes ?? null, sha256: transport.request?.sha256 ?? null, payload },
       response: { status: record.http_status, headers: transport.response?.headers ?? null, bytes: transport.response?.bytes ?? null,
         sha256: transport.response?.sha256 ?? null, payload: getPayload(record.response_sha) },
@@ -453,7 +483,10 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
 
   /** Appends one collector event, once: the stream is the container and the
    * sequence is the collector's own event id, so a replayed event is a no-op. */
-  function recordEvent({ sandboxId, processId = null, raw }) {
+  function recordEvent({ sandboxId, processId = null, raw: input }) {
+    // argv and other strings a process carried (a token on a command line)
+    // are masked like any other recorded text; ids and numbers are untouched.
+    const raw = input && typeof input === 'object' ? redactor.redactValue(input).value : input;
     const streamId = sourceStreamId(sandboxId, raw);
     const sequence = Number(raw?.event_id);
     if (!Number.isInteger(sequence) || sequence < 0) return null;
@@ -740,6 +773,45 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       }));
     },
 
+    /** File operations the kernel recorded under these external call ids
+     * (`file_operation_targets`, through an accepted attribution). Empty for a
+     * store that never captured syscall-level file context. */
+    fileTargetsForCalls(externalCallIds, { sessionId = null } = {}) {
+      const list = [...new Set((externalCallIds ?? []).filter((id) => typeof id === 'string' && id))];
+      if (!list.length) return new Map();
+      let sql = `SELECT c.external_call_id AS call_id, t.id, t.target_role, t.supplied_path, t.observed_path,
+          t.base_path, t.resolution_status, sc.syscall_name, sc.outcome
+        FROM agent_tool_calls c
+        JOIN agent_exchanges e ON e.id = c.exchange_id
+        JOIN agent_sessions s ON s.id = e.session_id
+        JOIN runtime_attributions a ON a.tool_call_id = c.id AND a.status = 'accepted'
+        JOIN runtime_events ev ON ev.id = a.event_id
+        JOIN runtime_syscall_calls sc ON sc.process_id = ev.process_id AND sc.sandbox_id = ev.sandbox_id
+        JOIN file_operation_targets t ON t.syscall_call_id = sc.id AND t.sandbox_id = sc.sandbox_id
+        WHERE c.external_call_id IN (${marks(list)})`;
+      const params = [...list];
+      if (sessionId) {
+        sql += ' AND (s.external_session_id = ? OR s.id = ?)';
+        params.push(sessionId, sessionId);
+      }
+      sql += ' ORDER BY sc.id, t.id';
+      const byCall = new Map();
+      for (const row of q(sql).all(...params)) {
+        if (!byCall.has(row.call_id)) byCall.set(row.call_id, []);
+        byCall.get(row.call_id).push({
+          id: row.id,
+          target_role: row.target_role,
+          supplied_path: row.supplied_path ?? null,
+          observed_path: row.observed_path ?? null,
+          base_path: row.base_path ?? null,
+          resolution_status: row.resolution_status,
+          syscall_name: row.syscall_name ?? null,
+          outcome: row.outcome ?? null,
+        });
+      }
+      return byCall;
+    },
+
     // ---- readers (the dashboard)
 
     /** Proposed vs observed for every call in these exchanges: the call, and
@@ -901,7 +973,7 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       sql += ' ORDER BY e.started_at_ms DESC LIMIT 1';
       const call = q(sql).get(...params);
       if (!call) return null;
-      const payloadSha = putPayload(resultItem);
+      const payloadSha = putPayload(redactor.redactValue(resultItem).value);
       setReportedResult.run(payloadSha, call.id);
       checkReported({ toolCallId: call.id });
       indexGuarded(() => indexCall(call.id));
@@ -969,7 +1041,7 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
         const calls = `SELECT id FROM agent_tool_calls WHERE exchange_id IN (${exchanges})`;
         const boxes = `SELECT id FROM runtime_sandboxes WHERE project_id IN (${marks})`;
         for (const sql of [
-          `DELETE FROM search_events WHERE session_external IN (${marks})`,
+          `DELETE FROM search_events WHERE session_external IN (${marks}) OR session_id IN (${sessions})`,
           `DELETE FROM workspace_snapshots WHERE session_id IN (${marks})`,
           `DELETE FROM runtime_attributions WHERE tool_call_id IN (${calls})
              OR event_id IN (SELECT id FROM runtime_events WHERE sandbox_id IN (${boxes}))`,
@@ -983,6 +1055,11 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
           `DELETE FROM runtime_capture_streams WHERE sandbox_id IN (${boxes})`,
           `DELETE FROM runtime_capture_checkpoints WHERE sandbox_id IN (${boxes})`,
           `DELETE FROM runtime_sandboxes WHERE project_id IN (${marks})`,
+          `DELETE FROM call_assessments WHERE call_id IN (
+             SELECT external_call_id FROM agent_tool_calls WHERE exchange_id IN (${exchanges}) AND external_call_id IS NOT NULL
+           ) AND call_id NOT IN (
+             SELECT external_call_id FROM agent_tool_calls WHERE exchange_id NOT IN (${exchanges}) AND external_call_id IS NOT NULL
+           )`,
           `DELETE FROM agent_context_items WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM agent_tool_calls WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM exchange_summaries WHERE exchange_id IN (${exchanges})`,
@@ -1031,17 +1108,21 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
       WHERE a.status = 'accepted' AND a.method != 'inherited' AND a.reported_check IS NULL
         AND ${toolCallId ? 'c.id = ?' : 'p.id = ?'}`).all(toolCallId ?? processId);
     for (const row of rows) {
-      if (!row.reported_result_sha || row.exited_at_ns == null || row.exit_code == null) continue;
+      const hasSignal = Number.isInteger(row.exit_signal) && row.exit_signal > 0;
+      if (!row.reported_result_sha || row.exited_at_ns == null || (row.exit_code == null && !hasSignal)) continue;
       const reported = toolResultFacts(getPayload(row.reported_result_sha));
       if (reported.exitCode === null) {
         // No code reported and no error: the agent took it as having worked,
         // which agrees with an observed exit 0. With any other exit it stays
         // unchecked: a command left running in the background also reports
         // no error, and a false "differs" costs more trust than it earns.
-        if (reported.impliedSuccess && row.exit_code === 0) q('UPDATE runtime_attributions SET reported_check = ? WHERE id = ?').run('agrees', row.id);
+        if (reported.impliedSuccess && row.exit_code === 0 && !hasSignal) q('UPDATE runtime_attributions SET reported_check = ? WHERE id = ?').run('agrees', row.id);
         continue;
       }
-      let verdict = reported.exitCode === row.exit_code ? 'agrees' : 'exit_code_differs';
+      const exitMatches = hasSignal
+        ? (reported.exitCode === 128 + row.exit_signal || reported.exitCode === -row.exit_signal)
+        : reported.exitCode === row.exit_code;
+      let verdict = exitMatches ? 'agrees' : 'exit_code_differs';
       const observedMs = Number.isFinite(row.first_seen_ms) && Number.isFinite(row.exited_at_ms) ? row.exited_at_ms - row.first_seen_ms : null;
       if (verdict === 'agrees' && reported.wallMs !== null && observedMs !== null && observedMs >= 0) {
         // Generous on purpose: the runner starts its clock before the spawn

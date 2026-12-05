@@ -11,6 +11,8 @@
  * Collapsible sections use <details>, which needs no JavaScript.
  */
 
+import { claimWarnings } from './claim-warnings.mjs';
+
 const VERSION = '1.0.0';
 // One tool output can be megabytes (a test log, a file dump). Keep the report
 // readable and small enough to attach; the full text stays in the JSON export.
@@ -54,10 +56,10 @@ function formatDuration(startedAt, endedAt) {
   const ms = Date.parse(endedAt) - Date.parse(startedAt);
   if (!Number.isFinite(ms) || ms < 0) return 'unknown';
   if (ms < 1000) return `${ms} ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes} min ${Math.round(seconds - minutes * 60)} s`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`;
+  const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${minutes} min ${totalSeconds % 60} s`;
 }
 
 /** Totals across every model request in the trace. Cost stays null (shown as
@@ -95,8 +97,12 @@ function timelineSection(trace) {
       if (raw.call_id) body = `<p class="muted">Call ID <code>${escapeHtml(raw.call_id)}</code></p>${body}`;
     }
     if (ev.detail) body = `<p>${escapeHtml(ev.detail)}</p>${body}`;
+    const injection = Array.isArray(ev.injection) && ev.injection.length
+      ? `<div class="warn"><strong>Possible prompt injection.</strong> This result ${ev.injection.map((sign) => `${escapeHtml(sign.label)}${sign.count > 1 ? ` (${escapeHtml(String(sign.count))}×)` : ''}: <code>${escapeHtml(sign.excerpt)}</code>`).join('; ')}</div>` : '';
+    body = `${injection}${body}`;
+    const flag = injection ? ` ${badge('possible injection', 'failed')}` : '';
     const time = ev.time ?? ev.timestamp;
-    return `<li><details${body ? '' : ' class="empty"'}><summary><span class="kind">${escapeHtml(ev.kind)}</span> ${escapeHtml(ev.title)}${ev.status ? ` ${badge(ev.status)}` : ''}${time ? ` <time>${escapeHtml(time)}</time>` : ''}</summary>${body}</details></li>`;
+    return `<li><details${body ? '' : ' class="empty"'}><summary><span class="kind">${escapeHtml(ev.kind)}</span> ${escapeHtml(ev.title)}${ev.status ? ` ${badge(ev.status)}` : ''}${flag}${time ? ` <time>${escapeHtml(time)}</time>` : ''}</summary>${body}</details></li>`;
   });
   return `<ol class="timeline">${items.join('')}</ol>`;
 }
@@ -157,6 +163,7 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:b
 .badge{display:inline-block;padding:0 8px;border-radius:999px;font-size:12px;border:1px solid currentColor}
 .good{color:var(--good)}.bad{color:var(--bad)}.neutral{color:var(--neutral)}
 .add{color:var(--add)}.del{color:var(--del)}.error{color:var(--bad);font-size:13px}
+.warn{border:1px solid var(--bad);border-radius:6px;padding:8px 10px;margin:8px 0;font-size:14px}
 ol.timeline{list-style:none;padding:0;margin:0}
 ol.timeline li{border-left:2px solid var(--line);padding:0 0 8px 14px;position:relative}
 ol.timeline li::before{content:"";position:absolute;left:-6px;top:8px;width:10px;height:10px;border-radius:50%;background:var(--line)}
@@ -206,6 +213,7 @@ export function formatTraceHtml(trace, { exportedAt = new Date().toISOString() }
 <h2>Prompt</h2>
 ${block(trace.promptRaw || trace.title || '(no prompt recorded)')}
 ${trace.answer ? `<h2>Final answer</h2>${block(trace.answer)}` : ''}
+${claimWarnings(trace).length ? `<h2>Claims that didn't check out</h2><ul>${claimWarnings(trace).map((warning) => `<li>${escapeHtml(warning.summary)}</li>`).join('')}</ul>` : ''}
 <h2>Timeline</h2>
 ${timelineSection(trace)}
 <h2>Commands</h2>

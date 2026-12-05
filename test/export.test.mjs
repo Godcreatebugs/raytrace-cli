@@ -1,10 +1,12 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
-import { exportCommand, formatTraceMarkdown, formatTraceJson } from '../src/export.mjs';
+import { exportCommand, formatHint, formatTraceMarkdown, formatTraceJson } from '../src/export.mjs';
 
 const tempDir = mkdtempSync(join(tmpdir(), 'raytrace-export-test-'));
 const dbFile = join(tempDir, 'evidence.db');
@@ -189,4 +191,62 @@ test('tool results remain scoped to owning session when call_ids collide', async
   assert.ok(!mdA.includes('RESULT_FROM_SESSION_B'));
   assert.ok(mdB.includes('RESULT_FROM_SESSION_B'));
   assert.ok(!mdB.includes('RESULT_FROM_SESSION_A'));
+});
+
+test('raytrace export prints other formats hint after writing a file, and skips hint when stdout is piped', async () => {
+  const writer = openEvidenceStore(dbFile);
+  const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;
+  writer.close();
+
+  assert.equal(formatHint('markdown'), 'Other formats: --format json|html|otlp');
+  assert.equal(formatHint('json'), 'Other formats: --format markdown|html|otlp');
+  assert.equal(formatHint('html'), 'Other formats: --format markdown|json|otlp');
+  assert.equal(formatHint('otlp'), 'Other formats: --format markdown|json|html');
+
+  const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
+  const env = { ...process.env, RAYTRACE_HOME: tempDir, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  const runCli = (args) => {
+    const result = spawnSync(
+      process.execPath,
+      ['--disable-warning=ExperimentalWarning', cli, ...args],
+      { encoding: 'utf8', env },
+    );
+    assert.ifError(result.error);
+    return result;
+  };
+
+  // Writing to a file prints one short hint line listing the other formats.
+  const outMd = join(tempDir, 'hint-test.md');
+  const fileRun = runCli(['export', turnId, '--output', outMd]);
+  assert.equal(fileRun.status, 0, fileRun.stderr);
+  assert.equal(fileRun.stdout, '');
+  assert.equal(fileRun.stderr.trim(), 'Other formats: --format json|html|otlp');
+  assert.ok(!readFileSync(outMd, 'utf8').includes('Other formats:'));
+
+  const outHtml = join(tempDir, 'hint-test.html');
+  const htmlRun = runCli(['export', turnId, '--format', 'html', '--output', outHtml]);
+  assert.equal(htmlRun.status, 0, htmlRun.stderr);
+  assert.equal(htmlRun.stderr.trim(), 'Other formats: --format markdown|json|otlp');
+
+  // Piped stdout (non-TTY) omits the hint so scripts receive clean output.
+  const pipedJson = runCli(['export', turnId, '--format', 'json']);
+  assert.equal(pipedJson.status, 0, pipedJson.stderr);
+  assert.equal(pipedJson.stderr, '');
+  assert.equal(JSON.parse(pipedJson.stdout).trace.id, turnId);
+
+  const pipedMd = runCli(['export', turnId]);
+  assert.equal(pipedMd.status, 0, pipedMd.stderr);
+  assert.equal(pipedMd.stderr, '');
+  assert.ok(!pipedMd.stdout.includes('Other formats:'));
+
+  // Interactive TTY stdout prints the hint on stderr while keeping stdout clean.
+  const ttyOut = [];
+  const ttyHints = [];
+  await exportCommand(turnId, { format: 'json' }, {
+    stdout: { isTTY: true },
+    log: (text) => ttyOut.push(text),
+    hint: (line) => ttyHints.push(line),
+  });
+  assert.equal(JSON.parse(ttyOut.join('\n')).trace.id, turnId);
+  assert.deepEqual(ttyHints, ['Other formats: --format markdown|html|otlp']);
 });

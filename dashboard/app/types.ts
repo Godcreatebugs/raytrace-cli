@@ -7,7 +7,10 @@ import { type RequestMetric } from './request-metrics';
 export type Origin = { trace_id: string; exchange_id: string; name: string };
 
 export type EventKind = 'model' | 'search' | 'read' | 'edit' | 'test';
-export type TraceEvent = { kind: EventKind; title: string; detail: string; time: string; raw: string; exchange_id?: string; output_index?: number; fileClaims?: { path: string; observedSnapshots: number }[] };
+export type TestClaimWarning = { reason: 'no_test_run' | 'not_executed' | 'test_failed'; claim: string; summary: string; detail?: string; command?: string; exit_code?: number | null; observedRuns: number };
+export type TraceEvent = { kind: EventKind; title: string; detail: string; time: string; raw: string; exchange_id?: string; output_index?: number; fileClaims?: { path: string; observedSnapshots: number }[]; testClaims?: TestClaimWarning[];
+  /** Possible prompt-injection signs in a tool result (proxy/injection-check.mjs). */
+  injection?: { type: 'override' | 'role' | 'exfiltration' | 'hidden'; label: string; excerpt: string; count: number }[] };
 
 /** What kind of step a tool call was; 'unsure' is shown as "Not sure". */
 export type CallCategory = 'read' | 'search' | 'write' | 'edit' | 'delete' | 'run' | 'test' | 'build' | 'git' | 'web' | 'plan' | 'delegate' | 'unsure';
@@ -57,7 +60,24 @@ export type CallVerification = {
   descendants?: Descendant[];
   /** Where a sandboxed Claude Code's project folder stood after this call. */
   snapshot?: WorkspaceSnapshot | null;
+  /** Paths this call touched that the file access policy warns about or
+   * denies. Warn-only in this build: nothing is blocked. */
+  file_violations?: FileViolation[];
 } & ExecutionFields;
+
+/** One recorded file operation that matched a `.raytrace/files.yaml` rule. */
+export type FileViolation = {
+  /** The canonical path the rule matched, as the sandbox saw it. */
+  path: string;
+  canonical_path?: string;
+  /** The pattern that matched, or `outside_workspace` / `default_action`. */
+  rule: string;
+  action: 'warn' | 'deny';
+  /** read, write, delete, execute, access, or a syscall-derived synonym. */
+  operation?: string | null;
+  source?: 'user' | 'default' | 'policy';
+  reason?: string | null;
+};
 
 /** A commit in the sandbox's own snapshot history (workspace_snapshots).
  * `too_big` files kept their previous version in it. */
@@ -161,6 +181,7 @@ export type AttributionState = { status: 'loading' } | { status: 'ready'; attrib
 export type TraceBlock = { exchangeId: string; number: number; completion?: TraceEvent; items: { event: TraceEvent; index: number }[] };
 
 export type Trace = {
+  claimFlags?: { kind: string; reason: string; summary: string; exchange_id: string | null; output_index: number | null }[];
   promptRaw?:string;
   captureComplete?:boolean;
   captureHealth?:CaptureHealth;
@@ -180,6 +201,8 @@ export type Trace = {
   events: TraceEvent[];
   evidence: ContextItem[];
   callVerifications?: CallVerification[];
+  /** Secrets masked in this trace's recorded requests (proxy/redact.mjs). */
+  redactions?: number;
 };
 
 /** One piece of context sent into a model request (a message, instructions,

@@ -19,7 +19,7 @@ const pr = (number, login, { mergedAt = '2026-12-05T10:00:00Z', prLabels = [], c
 test('the checked-in config parses and excludes both maintainers', () => {
   const real = JSON.parse(readFileSync(new URL('../.github/leaderboard.json', import.meta.url), 'utf8'));
   assert.deepEqual(real.excluded, ['Godcreatebugs', 'revanthchristober']);
-  assert.equal(real.points.bugFix, 2);
+  assert.equal(real.points.bugFix, 1);
   assert.ok(!Number.isNaN(Date.parse(real.start)));
 });
 

@@ -244,6 +244,12 @@ def change(before, after, events, flags):
     return 'changed'
 
 
+def normalize_posix(path):
+    """Normalize a Linux container path, collapsing POSIX's preserved leading `//`."""
+    norm = posixpath.normpath(path)
+    return '/' + norm.lstrip('/') if norm.startswith('//') else norm
+
+
 def observed_path(event):
     """Normalized absolute path inside the container an open names, or None."""
     name = event.get('pathname') or ''
@@ -254,7 +260,7 @@ def observed_path(event):
         if not base or not base.startswith('/'):
             return None
         name = base + '/' + name
-    return posixpath.normpath(name)
+    return normalize_posix(name)
 
 
 def project_path(event):
@@ -311,7 +317,7 @@ def package_prefixes(argv):
     if not argv:
         return []
     found = []
-    first = posixpath.normpath(argv[0]) if isinstance(argv[0], str) and argv[0].startswith('/') else ''
+    first = normalize_posix(argv[0]) if isinstance(argv[0], str) and argv[0].startswith('/') else ''
     match = VENV_BIN_PREFIX.match(first)
     if match and match.group(1) not in SYSTEM_PREFIXES:
         found.append(match.group(1))
@@ -326,7 +332,7 @@ def package_prefixes(argv):
         elif part.startswith('--target='):
             value = part[len('--target='):]
         if value:
-            norm = posixpath.normpath(value if value.startswith('/') else WORKSPACE + value)
+            norm = normalize_posix(value if value.startswith('/') else WORKSPACE + value)
             if norm not in SYSTEM_PREFIXES and norm not in found:
                 found.append(norm)
     return found
@@ -361,7 +367,7 @@ def installed(workspace, home, extra_prefixes=()):
         roots = [''] + [name for name in names_inside(workspace, '') if name not in SKIPPED and not name.startswith('.')][:50]
         for root in roots:
             modules = posixpath.join(root, 'node_modules')
-            container_modules = posixpath.normpath(WORKSPACE + modules)
+            container_modules = normalize_posix(WORKSPACE + modules)
             lock = read_inside(workspace, posixpath.join(modules, '.package-lock.json'), 32 * 1024 * 1024)
             try:
                 listed = json.loads(lock)['packages'] if lock else None
@@ -383,7 +389,7 @@ def installed(workspace, home, extra_prefixes=()):
                         version = None
                     if isinstance(version, str):
                         found[('node', package[:200], version[:80], container_modules[:300])] = None
-    sites = ([(workspace, posixpath.join(env, 'lib'), posixpath.normpath(WORKSPACE + posixpath.join(env, 'lib'))) for env in ('.venv', 'venv')] if workspace else []) \
+    sites = ([(workspace, posixpath.join(env, 'lib'), normalize_posix(WORKSPACE + posixpath.join(env, 'lib'))) for env in ('.venv', 'venv')] if workspace else []) \
         + ([(home, '.local/lib', '/home/node/.local/lib')] if home else [])
     direct_sites = []
     seen_sites = {(v, lib) for v, lib, _ in sites}
@@ -391,7 +397,7 @@ def installed(workspace, home, extra_prefixes=()):
     for prefix in extra_prefixes or ():
         if not isinstance(prefix, str) or not prefix:
             continue
-        norm = posixpath.normpath(prefix)
+        norm = normalize_posix(prefix)
         if workspace and (norm == WORKSPACE.rstrip('/') or norm.startswith(WORKSPACE)):
             rel = norm[len(WORKSPACE):] if norm.startswith(WORKSPACE) else ''
             lib = posixpath.join(rel, 'lib') if rel else 'lib'
@@ -1021,7 +1027,7 @@ class Engine(threading.Thread):
         for part in who.get('argv') or []:
             if not part or part.startswith('-'):
                 continue
-            name = posixpath.normpath(part if part.startswith('/') else (cwd or WORKSPACE) + '/' + part)
+            name = normalize_posix(part if part.startswith('/') else (cwd or WORKSPACE) + '/' + part)
             if name + '/' != WORKSPACE and not name.startswith(WORKSPACE):
                 continue
             at = name[len(WORKSPACE):]   # empty for the project folder itself: `rm -r .` names everything
@@ -1256,7 +1262,7 @@ class Engine(threading.Thread):
                     break
                 finally:
                     os.close(folder)
-                target = posixpath.normpath(target if target.startswith('/') else posixpath.join(WORKSPACE, posixpath.dirname(name), target))
+                target = normalize_posix(target if target.startswith('/') else posixpath.join(WORKSPACE, posixpath.dirname(name), target))
                 if not target.startswith(WORKSPACE):
                     break
                 name = target[len(WORKSPACE):]

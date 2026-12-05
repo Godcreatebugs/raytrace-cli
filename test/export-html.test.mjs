@@ -144,6 +144,8 @@ test('traceTotals keeps an unknown cost as null', () => {
   assert.equal(traceTotals({ requests: [{ cost: null, input_tokens: 1 }] }).cost, null);
   assert.equal(traceTotals({ requests: [] }).duration, 'unknown');
   assert.equal(traceTotals({ startedAt: '2026-12-03T10:00:00Z', endedAt: '2026-12-03T10:00:00.250Z' }).duration, '250 ms');
+  assert.equal(traceTotals({ startedAt: '2026-12-03T10:00:00.000Z', endedAt: '2026-12-03T10:00:59.960Z' }).duration, '1 min 0 s');
+  assert.equal(traceTotals({ startedAt: '2026-12-03T10:00:00.000Z', endedAt: '2026-12-03T10:01:59.700Z' }).duration, '2 min 0 s');
 });
 
 test('raytrace export --format html writes a recorded trace from the evidence store', async () => {
