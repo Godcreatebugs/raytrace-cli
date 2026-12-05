@@ -84,3 +84,19 @@ test('invalid offsets and successful responses without progress fail clearly', a
   }
   await assert.rejects(sendChunks({ ...options, send: async () => Response.json({ offset: 0 }) }), /unexpected upload offset/);
 });
+
+test('a successful response cannot acknowledge bytes that were not sent', async t => {
+  const options = await fixture(t, CHUNK + 5);
+  await assert.rejects(sendChunks({ ...options, send: async () => Response.json({ offset: CHUNK + 1 }) }), /unexpected upload offset/);
+});
+
+test('a partial acknowledgement resumes from the acknowledged byte', async t => {
+  const options = await fixture(t);
+  const requests = [];
+  const result = await sendChunks({ ...options, send: async (url, request) => {
+    requests.push([Number(url.searchParams.get('offset')), request.body.length]);
+    return Response.json(requests.length === 1 ? { offset: 8 } : { complete: true });
+  } });
+  assert.equal(result.complete, true);
+  assert.deepEqual(requests, [[0, 16], [8, 8]]);
+});
