@@ -238,3 +238,30 @@ test('settings: a bad setting is reported and skipped, never thrown', () => {
   const invalid = redactionSettings({ RAYTACE_REDACT_PATTERNS: '["(unclosed"]' }, { cwd: '/', readFile });
   assert.match(invalid.warnings[0], /invalid redaction pattern/);
 });
+
+test('secrets inside JSON-escaped serialized strings are masked without corrupting JSON escaping', () => {
+  const secretToken = mixed(32, 19);
+  const secretPwd = `${mixed(14, 23)}!`;
+  const inner = JSON.stringify({
+    token: secretToken,
+    password: secretPwd,
+    AWS_SECRET_ACCESS_KEY: FAKE.awsSecret,
+    cmd: `PASSWORD="${secretPwd}" ./run.sh`,
+  });
+  const wrapped = { output: JSON.stringify({ body: inner }) };
+  const { value, count, counts } = redactValue(wrapped);
+  assert.equal(count, 4);
+  assert.equal(counts.aws_secret_access_key, 1);
+  assert.equal(counts.secret, 3);
+  assert.equal(value.output.includes(secretToken), false);
+  assert.equal(value.output.includes(secretPwd), false);
+  assert.equal(value.output.includes(FAKE.awsSecret), false);
+  const parsedBody = JSON.parse(JSON.parse(value.output).body);
+  assert.deepEqual(parsedBody, {
+    token: marker('secret'),
+    password: marker('secret'),
+    AWS_SECRET_ACCESS_KEY: marker('aws_secret_access_key'),
+    cmd: `PASSWORD="${marker('secret')}" ./run.sh`,
+  });
+  assert.equal(redactValue(value).count, 0, 'JSON-escaped redaction stays idempotent');
+});

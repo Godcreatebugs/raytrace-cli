@@ -63,23 +63,24 @@ export const DEFAULT_RULES = [
   { type: 'aws_access_key_id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
   {
     type: 'aws_secret_access_key',
-    pattern: /(aws_?secret_?access_?key["']?\s*[:=]\s*["']?)([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])/gi,
+    pattern: /(aws_?secret_?access_?key(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])/gi,
     group: 2,
   },
   { type: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
   {
     type: 'authorization',
-    pattern: /(\bAuthorization["']?\s*[:=]\s*["']?(?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
+    pattern: /(\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
     group: 2,
   },
-  { type: 'authorization', pattern: /(\b(?:x-api-key|api-key)["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{16,})/gi, group: 2 },
+  { type: 'authorization', pattern: /(\b(?:x-api-key|api-key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)([A-Za-z0-9._~+/=-]{16,})/gi, group: 2 },
 ];
 
 // Words that mark the value after them as a secret, and the assignment shape
-// around them: `NAME=value`, `name: value`, `"name": "value"`.
+// around them: `NAME=value`, `name: value`, `"name": "value"`, including
+// JSON-escaped quotes when values live inside serialized payloads.
 const SECRET_WORDS = '(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|passwd|password|pwd|credentials?|auth[_-]?key)';
 const ASSIGNMENT = new RegExp(
-  `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*["']?\\s*(?::|=|:=|=>)\\s*["']?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]\\\\]{8,})`,
+  `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*(?:\\\\*["'])?\\s*(?::|=|:=|=>)\\s*(?:\\\\*["'])?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]\\\\]{8,})`,
   'gi',
 );
 
