@@ -142,7 +142,7 @@ export async function handleComment({ gh, event, config, people, repo, now = new
   }
   const by = when(deadline(claimedAt(after, login) ?? now.toISOString(), config));
   const shared = limit > 1
-    ? ` Up to ${limit} people can work on this issue; when several do, maintainers merge the best pull request and the others score 0, so coordinate here.`
+    ? ` Up to ${limit} people can claim this issue at a time; even if all ${limit} raise a pull request, only the best pull request merged earns the points and the others score 0.`
     : '';
   return done('claimed', `@${login} it's yours (${kept.length} of ${limit} slot${limit === 1 ? '' : 's'} taken). Open a pull request, a draft is fine, with \`Closes #${number}\` or \`Part of #${number}\` by ${by}, or the claim expires.${shared}`);
 }

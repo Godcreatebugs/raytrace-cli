@@ -79,13 +79,13 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 1. **Pick an open issue.** Issues labelled `good first issue` are the place
    to start.
 2. **Comment `/claim` on it.** A bot assigns you if a slot is free. Up to 3
-   people can claim an issue; a `feature` worth 10 points or more has 1 slot.
-   Being assigned is the claim: other comments don't reserve anything, and
-   commenting `/claim` again doesn't take a second slot. `/unclaim` gives
-   yours back.
-3. **Link a pull request within 24 hours** of claiming: open one (a draft is
-   fine) that says `Closes #N` or `Part of #N`. Otherwise the bot removes you
-   and the slot opens for someone else.
+   people can claim an issue at a time; a `feature` worth 10 points or more
+   has 1 slot. Being assigned is the claim: other comments don't reserve
+   anything, and commenting `/claim` again doesn't take a second slot.
+   `/unclaim` gives yours back.
+3. **Raise a pull request within 24 hours** of claiming: open one (a draft is
+   fine) that says `Closes #N` or `Part of #N`. Otherwise the bot drops your
+   claim and someone else can take over.
 4. **One claim without a pull request at a time, and at most 2 open pull
    requests.** The bot refuses a new claim until you've linked a pull request
    to your current one or released it.
@@ -93,9 +93,10 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
    check fails otherwise, and a pull request on an issue you haven't claimed
    scores 0. (A bug you found yourself, or a docs fix with no issue, needs no
    claim.)
-6. **When several people work on one issue**, maintainers merge the best pull
-   request and the others score 0, unless a maintainer gives partial credit.
-   Talk to each other on the issue.
+6. **Best pull request wins.** Even if all 3 claimants raise a pull request
+   for the same issue, maintainers merge only the best pull request and only
+   that pull request earns the points — the others score 0. Talk to each other
+   on the issue if you want to coordinate.
 7. **Big features need a design first.** Anything over about 400 changed
    lines, and every `feature` issue worth 10 points or more, needs a design
    comment on the issue and the `design-approved` label before you write the
@@ -121,8 +122,12 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 | A bug **you found and fixed** that wasn't already reported | 2 |
 | A fix for a bug that is **already reported** in an issue | 1 |
 | A bug report a maintainer labels `bug:confirmed` | 1 |
-| Docs, tests, cleanup and any other merged PR | 1 |
+| Docs, cleanup and any other merged PR | 1 |
 
+- **No standalone test-only pull requests.** Opening PRs that only add unit
+  tests (without fixing a bug or building a feature) is against the rules and
+  earns 0 points — those PRs will be closed. Add tests alongside your feature
+  or bug-fix PRs.
 - **−1 if a maintainer has to finish it.** When a maintainer has to make
   changes on top of your pull request before it can merge, it earns 1 point
   less.
