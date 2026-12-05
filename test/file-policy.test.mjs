@@ -271,6 +271,8 @@ test('a path glued to a redirect, a curl @file or an option value is still found
   assert.deepEqual(paths('npm test 2>&1'), []);
   assert.deepEqual(paths('npm install --save-dev=false --loglevel=warn'), []);
   assert.deepEqual(paths('echo a>b'), []);
+  // A quoted word with a redirect sign and spaces inside gives the clean path.
+  assert.deepEqual(paths('echo "copy -> /proc/self/environ"'), []);
   assert.deepEqual(paths('cat ~/.ssh/id_rsa > /workspace/out.txt'), ['~/.ssh/id_rsa', '/workspace/out.txt']);
 
   for (const command of [

@@ -827,8 +827,8 @@ export function extractCommandTargets(command) {
 function tokenPathParts(token) {
   const parts = [];
   for (const piece of String(token ?? '').split(/[<>]+/)) {
-    if (!piece) continue;
-    let value = piece;
+    let value = piece.trim();
+    if (!value) continue;
     const option = value.match(/^--?[A-Za-z0-9][\w-]*=(.*)$/);
     const assignment = value.match(/^[A-Za-z_][A-Za-z0-9_]*=(.*)$/);
     if (option) value = option[1];
