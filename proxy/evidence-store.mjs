@@ -1011,7 +1011,7 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
         const calls = `SELECT id FROM agent_tool_calls WHERE exchange_id IN (${exchanges})`;
         const boxes = `SELECT id FROM runtime_sandboxes WHERE project_id IN (${marks})`;
         for (const sql of [
-          `DELETE FROM search_events WHERE session_external IN (${marks})`,
+          `DELETE FROM search_events WHERE session_external IN (${marks}) OR session_id IN (${sessions})`,
           `DELETE FROM workspace_snapshots WHERE session_id IN (${marks})`,
           `DELETE FROM runtime_attributions WHERE tool_call_id IN (${calls})
              OR event_id IN (SELECT id FROM runtime_events WHERE sandbox_id IN (${boxes}))`,
@@ -1025,6 +1025,11 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
           `DELETE FROM runtime_capture_streams WHERE sandbox_id IN (${boxes})`,
           `DELETE FROM runtime_capture_checkpoints WHERE sandbox_id IN (${boxes})`,
           `DELETE FROM runtime_sandboxes WHERE project_id IN (${marks})`,
+          `DELETE FROM call_assessments WHERE call_id IN (
+             SELECT external_call_id FROM agent_tool_calls WHERE exchange_id IN (${exchanges}) AND external_call_id IS NOT NULL
+           ) AND call_id NOT IN (
+             SELECT external_call_id FROM agent_tool_calls WHERE exchange_id NOT IN (${exchanges}) AND external_call_id IS NOT NULL
+           )`,
           `DELETE FROM agent_context_items WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM agent_tool_calls WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM exchange_summaries WHERE exchange_id IN (${exchanges})`,

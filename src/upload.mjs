@@ -4,7 +4,7 @@
 // explicit: what will go is printed and confirmed first, and nothing is
 // sent signed-out — the account flow runs first, like `sandbox create`.
 import { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -59,21 +59,55 @@ export function snapshotEvidences(database = paths.database) {
 /** Trims the snapshot to one sandbox, so nothing of any other sandbox or
  * session leaves this machine. Only ever run on the temporary copy. */
 export function keepOnlySandbox(plain, keep) {
-  const scratch = 'upload-unattributed';
+  const keepIds = [...new Set((keep ?? []).filter((id) => typeof id === 'string' && id))];
+  const scratch = `upload-unattributed-${randomUUID()}`;
   const db = new DatabaseSync(plain);
   let others;
   try {
-    others = db.prepare('SELECT external_session_id AS id FROM agent_sessions WHERE external_session_id IS NOT NULL').all()
-      .map((row) => row.id).filter((id) => !keep.includes(id));
-    // Captures no sandbox claimed: forgetSessions finds a sandbox's by project id.
+    // Sessions or runtime captures without an external id belong to no kept sandbox.
+    db.prepare('UPDATE agent_sessions SET external_session_id = ? WHERE external_session_id IS NULL').run(scratch);
     db.prepare('UPDATE runtime_sandboxes SET project_id = ? WHERE project_id IS NULL').run(scratch);
-    others.push(...db.prepare('SELECT DISTINCT project_id AS id FROM runtime_sandboxes WHERE project_id IS NOT NULL').all()
-      .map((row) => row.id).filter((id) => !keep.includes(id) && !others.includes(id)));
+    const sessionOthers = db.prepare('SELECT DISTINCT external_session_id AS id FROM agent_sessions')
+      .all().map((row) => row.id).filter((id) => !keepIds.includes(id));
+    const boxOthers = db.prepare('SELECT DISTINCT project_id AS id FROM runtime_sandboxes')
+      .all().map((row) => row.id).filter((id) => !keepIds.includes(id));
+    others = [...new Set([...sessionOthers, ...boxOthers])];
   } finally { db.close(); }
   const store = openEvidenceStore(plain);
   try { store.forgetSessions(others); } finally { store.close(); }
   const compact = new DatabaseSync(plain);
-  try { compact.exec('VACUUM'); } finally { compact.close(); }
+  try {
+    compact.exec('PRAGMA foreign_keys = ON');
+    compact.exec('BEGIN IMMEDIATE');
+    try {
+      // Drop caches and errors that lack a reliable sandbox/session link so nothing
+      // from host traffic or other sandboxes survives alongside the upload.
+      compact.exec('DELETE FROM exchange_summaries WHERE exchange_id IS NULL OR exchange_id NOT IN (SELECT id FROM agent_exchanges)');
+      compact.exec('DELETE FROM step_explanations');
+      compact.exec('DELETE FROM command_descriptions');
+      compact.exec('DELETE FROM proxy_errors');
+      compact.exec(`DELETE FROM call_assessments WHERE call_id IS NULL
+        OR call_id NOT IN (SELECT external_call_id FROM agent_tool_calls WHERE external_call_id IS NOT NULL)`);
+      if (keepIds.length) {
+        const marks = keepIds.map(() => '?').join(',');
+        compact.prepare(`DELETE FROM lab_experiments WHERE
+          (exchange_id IS NULL OR exchange_id NOT IN (SELECT id FROM agent_exchanges))
+          AND NOT (kind IS NOT NULL AND kind = 'fork' AND json_extract(body_json, '$.parent') IS NOT NULL AND json_extract(body_json, '$.parent') IN (${marks}))`)
+          .run(...keepIds);
+        compact.prepare(`DELETE FROM workspace_snapshots WHERE session_id NOT IN (${marks})`).run(...keepIds);
+      } else {
+        compact.exec('DELETE FROM lab_experiments');
+        compact.exec('DELETE FROM workspace_snapshots');
+      }
+      compact.exec('DELETE FROM search_events WHERE session_id IS NULL OR session_id NOT IN (SELECT id FROM agent_sessions)');
+      compact.exec("INSERT INTO search_fts(search_fts) VALUES('rebuild')");
+      compact.exec('COMMIT');
+    } catch (error) {
+      compact.exec('ROLLBACK');
+      throw error;
+    }
+    compact.exec('PRAGMA journal_mode = DELETE; VACUUM');
+  } finally { compact.close(); }
 }
 
 export function sandboxStats(plain, sandboxId) {

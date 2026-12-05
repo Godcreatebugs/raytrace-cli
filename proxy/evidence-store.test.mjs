@@ -375,3 +375,24 @@ test('a process that re-execs shows the command that was matched, not its setup 
   assert.equal(one(store, 'SELECT count(*) n FROM runtime_processes WHERE pid = 240').n, 1, 'one process, two execs');
   assert.deepEqual(store.divergence(['e1'])[0].argv, ['/bin/bash', '-c', 'cd /workspace/demo-hook && npm test']);
 }));
+
+test('forgetSessions deletes call_assessments and search_events of the removed session without clearing shared caches', () => withStore((store) => {
+  const otherSession = 'rtp-' + 'e'.repeat(32);
+  store.recordExchange(exchange('e_keep', [ENV, PROMPT], [CALL], { session: SESSION }));
+  store.recordExchange(exchange('e_drop', [ENV, { role: 'user', type: 'message', content: 'drop this prompt' }],
+    [{ type: 'function_call', call_id: 'call_drop', name: 'exec_command', arguments: '{"cmd":"ls"}' }], { session: otherSession }));
+  store.putCallAssessment('k_keep', 'call_1', 'jev-1', { severities: [{ level: 0 }] });
+  store.putCallAssessment('k_drop', 'call_drop', 'jev-1', { severities: [{ level: 2 }] });
+  store.putCommandDescription('ls', 'listed files');
+  store.putExplanation('exp_shared', { hypotheses: [] });
+  store.recordProxyError({ trace_id: 't1', timestamp: new Date().toISOString(), provider: 'openai', route: '/v1/responses', error: 'err' });
+
+  assert.equal(store.forgetSessions([otherSession]), 1);
+  assert.ok(store.getCallAssessment('k_keep'));
+  assert.equal(store.getCallAssessment('k_drop'), null);
+  assert.equal(store.getCommandDescription('ls'), 'listed files');
+  assert.deepEqual(store.getExplanation('exp_shared'), { hypotheses: [] });
+  assert.equal(one(store, 'SELECT count(*) n FROM proxy_errors').n, 1);
+  assert.equal(one(store, 'SELECT count(*) n FROM search_events WHERE session_external = ?', otherSession).n, 0);
+  assert.ok(one(store, 'SELECT count(*) n FROM search_events WHERE session_external = ?', SESSION).n >= 1);
+}));
