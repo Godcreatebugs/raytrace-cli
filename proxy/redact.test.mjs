@@ -265,3 +265,23 @@ test('secrets inside JSON-escaped serialized strings are masked without corrupti
   });
   assert.equal(redactValue(value).count, 0, 'JSON-escaped redaction stays idempotent');
 });
+
+test('custom patterns with group preserve uncaptured prefix/suffix and handle named groups', () => {
+  const plain = redact('prefix token=abcdefghij123456; next token=zzzzzzzzzz111111;', {
+    extraPatterns: [{ type: 'custom', pattern: 'token=([a-z0-9]{10,});', group: 1 }],
+    assignments: false,
+  });
+  assert.equal(plain.text, 'prefix token=[REDACTED:custom]; next token=[REDACTED:custom];');
+  assert.equal(plain.count, 2);
+
+  const named = redact('token=abcdefghij123456', {
+    extraPatterns: [{ type: 'custom', pattern: '(?<k>token)=(?<v>[a-z0-9]{10,})', group: 2 }],
+    assignments: false,
+  });
+  assert.equal(named.text, 'token=[REDACTED:custom]');
+  assert.equal(named.count, 1);
+  assert.equal(redact(named.text, {
+    extraPatterns: [{ type: 'custom', pattern: '(?<k>token)=(?<v>[a-z0-9]{10,})', group: 2 }],
+    assignments: false,
+  }).count, 0);
+});
