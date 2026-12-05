@@ -195,16 +195,27 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     let text = input;
     const apply = ({ type, pattern, group }) => {
       pattern.lastIndex = 0;
-      text = text.replace(pattern, (...args) => {
-        const match = args[0];
-        if (MARKER.test(match) && !group) return match;
-        if (!group) { bump(type); return marker(type); }
-        const groups = args.slice(1, -2);
-        const secret = groups[group - 1];
-        if (!secret || MARKER.test(secret)) return match;
+      if (!group) {
+        text = text.replace(pattern, (match) => {
+          if (MARKER.test(match)) return match;
+          bump(type);
+          return marker(type);
+        });
+        return;
+      }
+      const re = pattern.hasIndices ? pattern : new RegExp(pattern.source, `${pattern.flags}d`);
+      let out = '';
+      let cursor = 0;
+      for (let m; (m = re.exec(text)) !== null;) {
+        if (m[0].length === 0) { re.lastIndex += 1; continue; }
+        const span = m.indices?.[group];
+        const secret = m[group];
+        if (!secret || !span || MARKER.test(secret)) continue;
         bump(type);
-        return groups.slice(0, group - 1).join('') + marker(type) + groups.slice(group).join('');
-      });
+        out += text.slice(cursor, span[0]) + marker(type);
+        cursor = span[1];
+      }
+      if (cursor > 0) text = out + text.slice(cursor);
     };
     for (const rule of rules) apply(rule);
     if (envPattern) {
