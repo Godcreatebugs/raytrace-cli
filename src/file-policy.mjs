@@ -637,7 +637,8 @@ export function evaluateFileAccess(policy, candidatePath, {
   operation = null,
 } = {}) {
   const active = policy || defaultPolicy();
-  const home = homeDir || process.env.HOME || homedir();
+  const rawHome = homeDir || process.env.HOME || homedir();
+  const home = rawHome ? canonicalizePath(rawHome, { cwd: workspaceRoot, workspaceRoot, homeDir: rawHome }) : rawHome;
   const workspace = canonicalizePath(workspaceRoot, { cwd: workspaceRoot, workspaceRoot, homeDir: home });
   const target = canonicalizePath(candidatePath, { cwd: cwd || workspaceRoot, workspaceRoot: workspace, homeDir: home });
   if (!target) {
