@@ -40,18 +40,24 @@ export function providerConfig(env = process.env) {
   } };
 }
 
+function urlPathname(rawUrl) {
+  try { return new URL(rawUrl || '/', 'http://localhost').pathname; }
+  catch { return String(rawUrl || '').split('?')[0]; }
+}
+
 export function routeRequest(config, req, body) {
-  const anthropic = req.headers['anthropic-version'] || req.url?.startsWith('/v1/messages');
+  const pathname = urlPathname(req.url);
+  const anthropic = req.headers['anthropic-version'] || pathname.startsWith('/v1/messages');
   const provider = anthropic ? 'anthropic' : config.mode === 'openrouter' ? 'openrouter' : 'openai';
   let payload = null;
   try { payload = JSON.parse(body); } catch { /* Native non-JSON requests pass through. */ }
   let headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !['host', 'content-length', 'connection'].includes(key)));
   if (provider === 'openrouter') {
-    if (req.method !== 'POST' || !['/v1/responses', '/v1/chat/completions'].includes(req.url)) {
+    if (req.method !== 'POST' || !['/v1/responses', '/v1/chat/completions'].includes(pathname)) {
       throw new Error('OpenRouter routing supports POST /v1/responses and /v1/chat/completions only.');
     }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('OpenRouter requests require a JSON object.');
-    if (req.url === '/v1/responses' && (payload.store === true || payload.previous_response_id || payload.conversation)) {
+    if (pathname === '/v1/responses' && (payload.store === true || payload.previous_response_id || payload.conversation)) {
       throw new Error('OpenRouter requires full conversation history with store:false and no previous_response_id or conversation. Start a fresh session.');
     }
     // Native model names use the configured default; explicit aliases/IDs select a model.

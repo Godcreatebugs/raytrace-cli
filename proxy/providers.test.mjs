@@ -150,3 +150,18 @@ test('requestLocalChatCompletion calls /chat/completions, strips <think> blocks,
     /ECONNREFUSED/,
   );
 });
+
+test('routeRequest routes and validates endpoints regardless of query strings', () => {
+  const routedChat = routeRequest(config, { ...request, url: '/v1/chat/completions?stream=true' }, body('flash', { messages: [] }));
+  assert.equal(routedChat.provider, 'openrouter');
+  assert.equal(routedChat.url, 'https://openrouter.ai/api/v1/chat/completions?stream=true');
+  assert.equal(routedChat.payload.model, openrouterModels.flash);
+
+  const routedResp = routeRequest(config, { ...request, url: '/v1/responses?beta=1' }, body('coder'));
+  assert.equal(routedResp.provider, 'openrouter');
+  assert.equal(routedResp.url, 'https://openrouter.ai/api/v1/responses?beta=1');
+  assert.throws(
+    () => routeRequest(config, { ...request, url: '/v1/responses?beta=1' }, body('coder', { store: true })),
+    /full conversation/,
+  );
+});
