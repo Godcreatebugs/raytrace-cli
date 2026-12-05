@@ -217,9 +217,17 @@ function parsePolicyDocument(text) {
 function parseRules(lines, start, baseIndent) {
   const rules = [];
   let index = start;
+  // YAML lets the "-" items sit at the same indent as "rules:" itself
+  // (`rules:\n- pattern: ...`), and many editors and formatters write it that
+  // way. The first item sets the list's indent; every item must use it.
+  const listIndent = lines[start]?.indent;
   while (index < lines.length) {
     const line = lines[index];
-    if (line.indent <= baseIndent) break;
+    if (line.indent < baseIndent) break;
+    if (line.indent === baseIndent && !(listIndent === baseIndent && line.text.startsWith('-'))) break;
+    if (line.indent !== listIndent) {
+      throw new FilePolicyError(`Unexpected indentation on line ${line.lineNo}; rules in one list need the same indent.`);
+    }
     if (!line.text.startsWith('-')) {
       throw new FilePolicyError(`Expected a "-" rule on line ${line.lineNo}.`);
     }

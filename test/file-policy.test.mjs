@@ -62,6 +62,50 @@ test('an empty file is a valid defaults-only policy', () => {
   assert.equal(parsed.defaults.length, 3);
 });
 
+test('rules written flush with "rules:" (valid YAML) parse like indented ones', () => {
+  const flush = policy([
+    'rules:',
+    '- pattern: "**/.env.example"',
+    '  action: allow',
+    '- pattern: secrets/**',
+    '  action: deny',
+    '  reason: keep out',
+    'default_action: warn',
+    '',
+  ].join('\n'));
+  const indented = policy([
+    'rules:',
+    '  - pattern: "**/.env.example"',
+    '    action: allow',
+    '  - pattern: secrets/**',
+    '    action: deny',
+    '    reason: keep out',
+    'default_action: warn',
+    '',
+  ].join('\n'));
+  assert.deepEqual(flush, indented);
+  assert.deepEqual(flush.rules.map((rule) => [rule.pattern, rule.action]), [
+    ['**/.env.example', 'allow'],
+    ['secrets/**', 'deny'],
+  ]);
+  assert.equal(flush.defaultAction, 'warn');
+  assert.equal(evaluateFileAccess(flush, 'secrets/key.pem', { workspaceRoot: '/workspace', homeDir: '/home/node' }).action, 'deny');
+  // `rules:` with nothing under it is still an empty list.
+  assert.deepEqual(policy('rules:\nversion: 1\n').rules, []);
+});
+
+test('a rule indented deeper than the others is an error, not a new rule', () => {
+  // This used to be read as a second rule, so a typo changed what was allowed.
+  assert.throws(
+    () => policy('rules:\n  - pattern: a\n    action: deny\n    - pattern: b\n      action: allow\n'),
+    /Unexpected indentation on line 4/,
+  );
+  assert.throws(
+    () => policy('rules:\n- pattern: a\n  action: deny\n  - pattern: b\n    action: allow\n'),
+    /Unexpected indentation on line 4/,
+  );
+});
+
 test('bad policy input names the problem instead of being ignored', () => {
   assert.throws(() => policy('rules:\n  - action: deny\n'), /needs a non-empty "pattern"/);
   assert.throws(() => policy('rules:\n  - pattern: "x"\n    action: nope\n'), /Invalid rule #1 action/);
